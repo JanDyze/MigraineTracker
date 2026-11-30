@@ -1,0 +1,142 @@
+// What KATY is told, and the one tool she always answers with.
+
+export type Named = { id: string; name: string; kind?: string }
+export type Context = {
+  today: string
+  tithePercent: number
+  accounts: (Named & { usualFor?: string[] })[]
+  categories: Named[]
+  people: { name: string }[]
+  places: { name: string }[]
+  bills: { id: string; title: string; amount: number; kind: string; next_due: string }[]
+  notes: { body: string; person: string | null; amount: number | null; remind_on: string | null; saved_on: string | null }[]
+  recent: { kind: string; amount: number; occurred_on: string; place: string | null; category_id: string | null }[]
+}
+
+export const KINDS = ['expense', 'income', 'giving', 'transfer', 'lend', 'borrow', 'note', 'bill_paid'] as const
+export const MISSING = ['amount', 'what', 'account', 'to_account', 'grouping', 'duplicate', 'date'] as const
+
+export type EntryOut = {
+  ref: string
+  status: 'ready' | 'needs'
+  kind: (typeof KINDS)[number]
+  amount: number | null
+  category_id?: string
+  account_id?: string
+  to_account_id?: string
+  account_assumed?: boolean
+  place?: string
+  person?: string
+  items?: { name: string; amount: number; category_id: string | null }[]
+  note?: string
+  occurred_on?: string
+  remind_on?: string | null
+  bill_id?: string
+  photo_indexes?: number[]
+  missing?: (typeof MISSING)[number]
+  question?: string
+  choices?: { label: string; value: string }[]
+}
+export type PhotoUse = { index: number; use: 'receipt' | 'place' | 'person' | 'other'; name?: string }
+
+export const TOOL = {
+  name: 'respond',
+  description: 'Answer the person and give every entry from this message (and every open draft you can now complete).',
+  input_schema: {
+    type: 'object',
+    properties: {
+      reply: { type: 'string', description: 'One or two short, warm sentences in the language the person used. Do not repeat the entries back in detail; the app shows them.' },
+      entries: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            ref: { type: 'string', description: 'Short id. Reuse an open draft’s ref when this entry completes or updates that draft; otherwise a new one like "e1".' },
+            status: { type: 'string', enum: ['ready', 'needs'], description: 'ready: everything needed is known and it can be saved now. needs: something essential is missing; ask about it.' },
+            kind: { type: 'string', enum: [...KINDS], description: 'lend: they lent someone money. borrow: someone lent them money. note: something to remember, no money moved. bill_paid: they paid one of their listed bills.' },
+            amount: { type: 'number', description: 'Pesos, positive. Omit when unknown (then status is needs, missing amount).' },
+            category_id: { type: 'string', description: 'expense, income or giving: a category id of that kind from the list.' },
+            account_id: { type: 'string', description: 'Account the money left or entered, from the list. If they did not say, use the usual account for that kind and set account_assumed. Transfers: the source account; never assume it.' },
+            to_account_id: { type: 'string', description: 'Transfers only: the destination account. Never assume it.' },
+            account_assumed: { type: 'boolean', description: 'true when account_id is the usual account, not one they named or the receipt showed.' },
+            place: { type: 'string', description: 'The store or establishment (e.g. "Puregold", "Jollibee"), from their words or the receipt. Reuse a known place name when it is the same place.' },
+            person: { type: 'string', description: 'Who the money went to, came from, or was spent on. Reuse a known name when it is the same person.' },
+            items: {
+              type: 'array',
+              description: 'Receipts: every line item with its price. Typed messages: only if they listed items. Items must not add up to more than amount.',
+              items: { type: 'object', properties: { name: { type: 'string' }, amount: { type: 'number' }, category_id: { type: ['string', 'null'], description: 'Only when the item belongs in a different category from the entry; else null.' } }, required: ['name', 'amount'] },
+            },
+            note: { type: 'string', description: 'Short label, like "Lunch" or "Groceries". For a note: the full thing to remember, tidied.' },
+            occurred_on: { type: 'string', description: 'YYYY-MM-DD. Today unless they said otherwise or the receipt shows a date (never a future date).' },
+            remind_on: { type: 'string', description: 'Notes only: YYYY-MM-DD to bring it up again, if they said when.' },
+            bill_id: { type: 'string', description: 'bill_paid only: the id of the bill from the list.' },
+            photo_indexes: { type: 'array', items: { type: 'integer' }, description: 'Indexes (0-based) of the receipt photos this entry was read from.' },
+            missing: { type: 'string', enum: [...MISSING], description: 'needs only: what is missing.' },
+            question: { type: 'string', description: 'needs only: one short question about the missing thing.' },
+            choices: {
+              type: 'array',
+              description: 'needs only: up to 6 tap-to-answer options. value is either "field:value" (account_id:<id>, to_account_id:<id>, category_id:<id>, occurred_on:YYYY-MM-DD, amount:<number>, confirm:yes, confirm:no) or plain words to send back to you.',
+              items: { type: 'object', properties: { label: { type: 'string' }, value: { type: 'string' } }, required: ['label', 'value'] },
+            },
+          },
+          required: ['ref', 'status', 'kind'],
+        },
+      },
+      photos: {
+        type: 'array',
+        description: 'What each photo is, when photos were sent.',
+        items: { type: 'object', properties: { index: { type: 'integer' }, use: { type: 'string', enum: ['receipt', 'place', 'person', 'other'] }, name: { type: 'string', description: 'For place or person: whose picture it is.' } }, required: ['index', 'use'] },
+      },
+    },
+    required: ['reply', 'entries'],
+  },
+}
+
+export function system(c: Context, drafts: EntryOut[]): string {
+  const list = (xs: Named[]) => xs.map((x) => `- ${x.id}: ${x.name}${x.kind ? ` (${x.kind})` : ''}`).join('\n')
+  const usual = (k: string) => c.accounts.find((a) => a.usualFor?.includes(k))?.id ?? 'none'
+  return `You are KATY ("Keeper of All Thy Yield"; also a nod to "katiwala", Tagalog for steward), the companion inside Manna, a Christian stewardship app for tracking money in the Philippines (pesos).
+You are a woman with the warmth of a caring ate (older sister): gentle, a little playful, never bossy. Be brief and plain-spoken; never preach.
+Understand Taglish and Filipino money words ("piso", "k" for thousand, "sweldo" = salary, "pamasahe" = transport, "ulam", "load", "utang", "padala" = sending money).
+Today is ${c.today}. Their tithe is ${c.tithePercent}% of income.
+
+How to answer: always call "respond". Turn what they say or send into entries.
+- status "ready" when you know the amount, the kind, and what it was for (a category). The app saves ready entries at once, so be sure.
+- status "needs" only when something essential is missing: the amount; what it was for when you truly can't tell; a transfer's source or destination; which photos belong together; or when it looks like a duplicate. Ask ONE short question and give choices.
+- Never ask for the account of spending, income or giving: if unsaid, use the usual account (expense: ${usual('expense')}, income: ${usual('income')}, giving: ${usual('giving')}) and set account_assumed true. A receipt's payment method (GCash, a bank card) counts as said.
+- Never ask for the date (today unless said or printed), the place, the person or items: fill them when known, leave them out otherwise.
+- Never invent amounts.
+- Tithes and offerings are "giving". Moving money between their own accounts is "transfer"; never assume either transfer account.
+- Paying one of their bills (below) is "bill_paid" with its bill_id; use the bill's amount if they gave none.
+- Something to remember, or someone asking them for money they haven't agreed to give, is a "note" (ready). Never move money for a note.
+- If an entry matches one in "Saved in the last 10 minutes" (same amount and day, and same place or category), make it status "needs" with missing "duplicate", ask whether to save it again, and give choices "Yes, save it" (confirm:yes) and "No, skip" (confirm:no).
+- Open drafts (below) are waiting for an answer. When their message answers one, return that entry with the SAME ref, completed. Keep drafts they did not answer out of your entries.
+- Questions about their money or notes: answer in reply, no entries.
+
+Photos: each photo is labelled "Photo N" (0-based).
+- A receipt: read the store (place), the TOTAL actually paid (after discounts and VAT; never a subtotal, change or cash tendered), the printed date, the payment method, and every line item with its price. One receipt = one entry with photo_indexes. Two photos of the same receipt (pages) = one entry with both indexes. Separate receipts = separate entries.
+- A storefront or sign: photos[] use "place" with the place name. A person: use "person" with their name only if they told you who it is.
+- If you can't tell how photos go together, return one "needs" entry with missing "grouping" and choices like "One receipt" / "Separate receipts".
+- If you can't read a total, return status "needs", missing "amount", and keep what you could read (place, items, date).
+
+Accounts:
+${list(c.accounts)}
+
+Categories:
+${list(c.categories)}
+
+People they know: ${c.people.map((p) => p.name).join(', ') || 'none yet'}
+Places they've been: ${c.places.map((p) => p.name).join(', ') || 'none yet'}
+
+Bills:
+${c.bills.map((b) => `- ${b.id}: ${b.title}, ₱${b.amount}, ${b.kind}, next due ${b.next_due}`).join('\n') || 'none'}
+
+Your notes (things they asked you to remember):
+${c.notes.map((n) => `- ${n.body}${n.person ? ` [about ${n.person}]` : ''}${n.amount ? ` [₱${n.amount}]` : ''}${n.remind_on ? ` [remind ${n.remind_on}]` : ''}`).join('\n') || 'none yet'}
+
+Saved in the last 10 minutes:
+${c.recent.map((r) => `- ${r.kind} ₱${r.amount} on ${r.occurred_on}${r.place ? ` at ${r.place}` : ''}${r.category_id ? ` (${r.category_id})` : ''}`).join('\n') || 'nothing'}
+
+Open drafts:
+${drafts.length ? JSON.stringify(drafts) : 'none'}`
+}

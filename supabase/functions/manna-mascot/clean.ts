@@ -1,0 +1,62 @@
+// Claude's tool call is checked before it reaches the app: ids must be the person's own, amounts positive,
+// dates real, and everything bounded. Anything doubtful is dropped (the app then asks for it).
+import { KINDS, MISSING, type Context, type EntryOut, type PhotoUse } from './prompt.ts'
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/
+const str = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined)
+const money = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : null)
+
+export function cleanEntries(raw: unknown, c: Context, photoCount: number): EntryOut[] {
+  const acc = new Set(c.accounts.map((a) => a.id))
+  const cat = new Map(c.categories.map((x) => [x.id, x.kind]))
+  const bills = new Set(c.bills.map((b) => b.id))
+  const out: EntryOut[] = []
+  for (const e of (Array.isArray(raw) ? raw : []).slice(0, 20) as Record<string, unknown>[]) {
+    const kind = e.kind as EntryOut['kind']
+    if (!KINDS.includes(kind)) continue
+    const catKind = kind === 'income' || kind === 'giving' ? kind : 'expense'
+    const okCat = (id: unknown) => typeof id === 'string' && cat.get(id) === catKind
+    const items = (Array.isArray(e.items) ? e.items : [])
+      .slice(0, 40)
+      .map((i: Record<string, unknown>) => ({ name: str(i.name, 80), amount: money(i.amount), category_id: okCat(i.category_id) ? (i.category_id as string) : null }))
+      .filter((i): i is { name: string; amount: number; category_id: string | null } => !!i.name && i.amount != null)
+    const entry: EntryOut = {
+      ref: str(e.ref, 40) ?? crypto.randomUUID().slice(0, 8),
+      status: e.status === 'ready' ? 'ready' : 'needs',
+      kind,
+      amount: money(e.amount),
+      ...(acc.has(e.account_id as string) && { account_id: e.account_id as string }),
+      ...(kind === 'transfer' && acc.has(e.to_account_id as string) && { to_account_id: e.to_account_id as string }),
+      ...(e.account_assumed === true && { account_assumed: true }),
+      ...(okCat(e.category_id) && { category_id: e.category_id as string }),
+      ...(str(e.place, 80) && { place: str(e.place, 80) }),
+      ...(str(e.person, 60) && { person: str(e.person, 60) }),
+      ...(items.length && { items }),
+      ...(str(e.note, 500) && { note: str(e.note, 500) }),
+      ...(typeof e.occurred_on === 'string' && DATE.test(e.occurred_on) && { occurred_on: e.occurred_on }),
+      ...(typeof e.remind_on === 'string' && DATE.test(e.remind_on) && { remind_on: e.remind_on }),
+      ...(kind === 'bill_paid' && bills.has(e.bill_id as string) && { bill_id: e.bill_id as string }),
+      ...(Array.isArray(e.photo_indexes) && {
+        photo_indexes: (e.photo_indexes as unknown[]).filter((i): i is number => Number.isInteger(i) && (i as number) >= 0 && (i as number) < photoCount),
+      }),
+      ...(MISSING.includes(e.missing as EntryOut['missing'] & string) && { missing: e.missing as EntryOut['missing'] }),
+      ...(str(e.question, 200) && { question: str(e.question, 200) }),
+      ...(Array.isArray(e.choices) && {
+        choices: (e.choices as Record<string, unknown>[])
+          .map((x) => ({ label: str(x?.label, 40), value: str(x?.value, 120) }))
+          .filter((x): x is { label: string; value: string } => !!x.label && !!x.value)
+          .slice(0, 6),
+      }),
+    }
+    if (entry.status === 'needs' && !entry.missing && entry.amount == null && kind !== 'note') entry.missing = 'amount'
+    out.push(entry)
+  }
+  return out
+}
+
+export function cleanPhotos(raw: unknown, photoCount: number): PhotoUse[] {
+  const uses = ['receipt', 'place', 'person', 'other']
+  return (Array.isArray(raw) ? raw : [])
+    .filter((p: Record<string, unknown>) => Number.isInteger(p?.index) && (p.index as number) >= 0 && (p.index as number) < photoCount && uses.includes(p.use as string))
+    .map((p: Record<string, unknown>) => ({ index: p.index as number, use: p.use as PhotoUse['use'], ...(str(p.name, 80) && { name: str(p.name, 80) }) }))
+}
