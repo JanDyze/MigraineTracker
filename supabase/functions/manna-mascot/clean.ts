@@ -67,7 +67,7 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
     }
     if (kind === 'bill_paid' && !entry.bill_id) need('what')
     if ((kind === 'lend' || kind === 'borrow') && !entry.person) need('what')
-    if (entry.status === 'needs' && !entry.missing && kind !== 'note') entry.missing = 'amount'
+    if (entry.status === 'needs' && !entry.missing && entry.amount == null && kind !== 'note') entry.missing = 'amount'
     out.push(entry)
   }
   return out
