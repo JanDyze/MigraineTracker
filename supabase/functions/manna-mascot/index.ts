@@ -50,6 +50,7 @@ Deno.serve(async (req) => {
   } catch {
     return json({ error: 'Bad request' }, 400)
   }
+  if (!body || typeof body !== 'object') return json({ error: 'Bad request' }, 400)
   if (body.usageOnly) return json({ usage: await current(who) })
 
   const message = String(body.message ?? '').slice(0, 1000).trim()
@@ -59,7 +60,18 @@ Deno.serve(async (req) => {
     return json({ error: 'One of those photos is too big or not a picture I can read.' }, 400)
   const c = body.context
   if ((!message && !images.length) || !c || !Array.isArray(c.accounts) || !Array.isArray(c.categories)) return json({ error: 'Say something first.' }, 400)
-  const ctx: Context = { people: [], places: [], bills: [], notes: [], recent: [], ...c }
+  const arr = <T>(v: T[] | undefined): T[] => (Array.isArray(v) ? v : [])
+  const ctx: Context = {
+    today: c.today,
+    tithePercent: c.tithePercent,
+    accounts: arr(c.accounts),
+    categories: arr(c.categories),
+    people: arr(c.people),
+    places: arr(c.places),
+    bills: arr(c.bills),
+    notes: arr(c.notes),
+    recent: arr(c.recent),
+  }
 
   // count it before Claude is asked; over the limit costs nothing
   let usage
@@ -71,42 +83,56 @@ Deno.serve(async (req) => {
   }
   if (!usage) return json({ error: 'You’ve used this month’s KATY messages.', resetsOn: resetsOn(), usage: await current(who) }, 429)
 
-  const content = images.length
-    ? [
-        ...images.flatMap((img, i) => [
-          { type: 'text', text: `Photo ${i}:` },
-          { type: 'image', source: { type: 'base64', media_type: img.media_type, data: img.data } },
-        ]),
-        { type: 'text', text: message || (images.length === 1 ? 'Here’s a photo. Please record it.' : 'Here are some photos. Please record them.') },
-      ]
-    : message
-  const history = (body.history ?? []).slice(-8).map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.text || '(sent a photo)').slice(0, 1500) }))
-  const drafts = (Array.isArray(body.drafts) ? body.drafts : []).slice(0, 10)
+  // anything that goes wrong after we've counted the message gives it back
+  try {
+    const content = images.length
+      ? [
+          ...images.flatMap((img, i) => [
+            { type: 'text', text: `Photo ${i}:` },
+            { type: 'image', source: { type: 'base64', media_type: img.media_type, data: img.data } },
+          ]),
+          { type: 'text', text: message || (images.length === 1 ? 'Here’s a photo. Please record it.' : 'Here are some photos. Please record them.') },
+        ]
+      : message
+    const history = (Array.isArray(body.history) ? body.history : [])
+      .slice(-8)
+      .map((m) => m && { role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.text || '(sent a photo)').slice(0, 1500) })
+      .filter((m) => !!m)
+    while (history[0]?.role === 'assistant') history.shift()
+    const drafts = (Array.isArray(body.drafts) ? body.drafts : []).slice(0, 10)
 
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: { 'x-api-key': KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model: MODEL,
-      max_tokens: 2048,
-      system: system(ctx, drafts),
-      tools: [TOOL],
-      tool_choice: { type: 'tool', name: 'respond' },
-      messages: [...history, { role: 'user', content }],
-    }),
-  })
-  if (!res.ok) {
-    console.error('anthropic', res.status, await res.text())
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'x-api-key': KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: MODEL,
+        max_tokens: 2048,
+        system: system(ctx, drafts),
+        tools: [TOOL],
+        tool_choice: { type: 'tool', name: 'respond' },
+        messages: [...history, { role: 'user', content }],
+      }),
+    })
+    if (!res.ok) {
+      console.error('anthropic', res.status, await res.text())
+      await refund(who, images.length).catch(() => undefined)
+      return json({ error: 'KATY couldn’t think just now. Try again in a moment.' }, 502)
+    }
+    const out = await res.json()
+    const call = (out.content ?? []).find((b: { type: string }) => b.type === 'tool_use')
+    if (!call) {
+      await refund(who, images.length).catch(() => undefined)
+      return json({ reply: 'Sorry, I didn’t catch that.', entries: [], photos: [], usage })
+    }
+    return json({
+      reply: String(call.input.reply ?? '').slice(0, 1000),
+      entries: cleanEntries(call.input.entries, ctx, images.length),
+      photos: cleanPhotos(call.input.photos, images.length),
+      usage,
+    })
+  } catch (e) {
+    console.error(e)
     await refund(who, images.length).catch(() => undefined)
     return json({ error: 'KATY couldn’t think just now. Try again in a moment.' }, 502)
   }
-  const out = await res.json()
-  const call = (out.content ?? []).find((b: { type: string }) => b.type === 'tool_use')
-  if (!call) return json({ reply: 'Sorry, I didn’t catch that.', entries: [], photos: [], usage })
-  return json({
-    reply: String(call.input.reply ?? '').slice(0, 1000),
-    entries: cleanEntries(call.input.entries, ctx, images.length),
-    photos: cleanPhotos(call.input.photos, images.length),
-    usage,
-  })
 })

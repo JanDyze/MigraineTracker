@@ -48,7 +48,26 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
           .slice(0, 6),
       }),
     }
-    if (entry.status === 'needs' && !entry.missing && entry.amount == null && kind !== 'note') entry.missing = 'amount'
+    // a "ready" entry must really be saveable: downgrade it when something essential is missing
+    const need = (m: NonNullable<EntryOut['missing']>) => {
+      entry.status = 'needs'
+      entry.missing ??= m
+    }
+    if (kind === 'transfer') {
+      if (e.account_assumed === true) {
+        delete entry.account_assumed
+        delete entry.account_id
+      }
+      if (entry.to_account_id && entry.to_account_id === entry.account_id) delete entry.to_account_id
+    }
+    if (kind !== 'note' && entry.amount == null) need('amount')
+    if (kind === 'transfer') {
+      if (!entry.account_id) need('account')
+      if (!entry.to_account_id) need('to_account')
+    }
+    if (kind === 'bill_paid' && !entry.bill_id) need('what')
+    if ((kind === 'lend' || kind === 'borrow') && !entry.person) need('what')
+    if (entry.status === 'needs' && !entry.missing && kind !== 'note') entry.missing = 'amount'
     out.push(entry)
   }
   return out
