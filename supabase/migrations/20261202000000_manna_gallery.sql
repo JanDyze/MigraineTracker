@@ -24,8 +24,9 @@ grant select, insert, update, delete on manna.gallery to authenticated;
 grant all on manna.gallery to service_role;
 
 -- the picture value: a short, safe shape only
-create function manna.valid_picture(p text) returns boolean language sql immutable as $$
-  select p is null or p ~ '^(icon|brand):[a-z0-9-]{1,40}$' or p ~ '^gallery:[0-9a-f-]{36}$'
+create function manna.valid_picture(p text) returns boolean language sql immutable set search_path = '' as $$
+  select p is null or p ~ '^(icon|brand):[a-z0-9-]{1,40}$'
+    or p ~ '^gallery:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 $$;
 alter table manna.places add column picture text constraint places_picture_shape check (manna.valid_picture(picture));
 alter table manna.people add column picture text constraint people_picture_shape check (manna.valid_picture(picture));
@@ -91,14 +92,22 @@ create trigger places_same_owner before insert or update on manna.places
 create trigger people_same_owner before insert or update on manna.people
   for each row execute function manna.check_same_owner();
 
--- deleting a gallery image clears it wherever it was the picture (items inside entries: the app clears them)
+-- deleting a gallery image clears it wherever it was the picture, including inside entries' items
+-- (one statement per entry, so the same-owner trigger never sees a stale reference)
 create function manna.clear_gallery_uses() returns trigger
 language plpgsql security definer set search_path = '' as $$
 declare v text := 'gallery:' || old.id;
 begin
   update manna.places set picture = null where user_id = old.user_id and picture = v;
   update manna.people set picture = null where user_id = old.user_id and picture = v;
-  update manna.transactions set picture = null where user_id = old.user_id and picture = v;
+  update manna.transactions t
+     set picture = case when t.picture = v then null else t.picture end,
+         items = case when jsonb_typeof(t.items) = 'array' then
+                    (select jsonb_agg(case when x.e ->> 'picture' = v then jsonb_set(x.e, '{picture}', 'null'::jsonb) else x.e end order by x.ord)
+                       from jsonb_array_elements(t.items) with ordinality as x(e, ord))
+                  else t.items end
+   where t.user_id = old.user_id
+     and (t.picture = v or (jsonb_typeof(t.items) = 'array' and t.items @> jsonb_build_array(jsonb_build_object('picture', v))));
   return old;
 end;
 $$;

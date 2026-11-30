@@ -4,7 +4,7 @@ do $$
 declare
   a uuid := gen_random_uuid();
   b uuid := gen_random_uuid();
-  ga uuid; gb uuid; pl uuid; pe uuid; acc uuid; t uuid;
+  ga uuid; gb uuid; pl uuid; pe uuid; acc uuid; t uuid; t2 uuid;
 begin
   insert into auth.users (id, email, aud, role) values (a, 'gal-a@example.com', 'authenticated', 'authenticated'), (b, 'gal-b@example.com', 'authenticated', 'authenticated');
   insert into manna.gallery (user_id, path, label) values (a, a || '/x.jpg', 'Store') returning id into ga;
@@ -32,17 +32,45 @@ begin
   exception when insufficient_privilege then null; end;
   insert into manna.transactions (user_id, kind, amount, account_id, picture, items) values (a, 'expense', 10, acc, 'gallery:' || ga, jsonb_build_array(jsonb_build_object('name','x','amount',5,'category_id',null,'picture','icon:rice'))) returning id into t;
 
+  -- foreign gallery image on a person is refused too
+  begin update manna.people set picture = 'gallery:' || gb where id = pe; raise exception 'foreign gallery on person accepted';
+  exception when insufficient_privilege then null; end;
+
+  -- an entry using the same image as its picture and in an item
+  insert into manna.transactions (user_id, kind, amount, account_id, picture, items) values (a, 'expense', 20, acc, 'gallery:' || ga, jsonb_build_array(jsonb_build_object('name','y','amount',5,'picture','gallery:' || ga), jsonb_build_object('name','z','amount',15,'picture','icon:rice'))) returning id into t2;
+
   -- deleting a gallery image clears its uses
   delete from manna.gallery where id = ga;
+  assert (select picture from manna.transactions where id = t2) is null, 'entry picture cleared (both)';
+  assert (select items -> 0 -> 'picture' from manna.transactions where id = t2) = 'null'::jsonb, 'item picture cleared';
+  assert (select items -> 1 ->> 'picture' from manna.transactions where id = t2) = 'icon:rice', 'other item kept';
+  update manna.transactions set note = 'still editable' where id = t2;
   assert (select picture from manna.places where id = pl) is null, 'place picture cleared';
   assert (select picture from manna.people where id = pe) is null, 'person picture cleared';
   assert (select picture from manna.transactions where id = t) is null, 'entry picture cleared';
 end $$;
 
+rollback;
+
 -- the gallery is owner-only
+begin;
+do $$
+declare a uuid := gen_random_uuid(); b uuid := gen_random_uuid();
+begin
+  insert into auth.users (id, email, aud, role) values (a, 'gal-d@example.com', 'authenticated', 'authenticated'), (b, 'gal-e@example.com', 'authenticated', 'authenticated');
+  insert into manna.gallery (user_id, path) values (a, a || '/x.jpg'), (b, b || '/y.jpg');
+  perform set_config('test.a', a::text, true);
+end $$;
 set local role authenticated;
 do $$ begin
-  assert (select count(*) from manna.gallery) = 0, 'anonymous-ish session sees no gallery rows';
+  assert (select count(*) from manna.gallery) = 0, 'no JWT sees no gallery rows';
+end $$;
+select set_config('request.jwt.claims', json_build_object('sub', current_setting('test.a'))::text, true);
+do $$ begin
+  assert (select count(*) from manna.gallery) = 1, 'A sees exactly one gallery row';
+  assert (select count(*) from manna.gallery where user_id::text = current_setting('test.a')) = 1, 'and it is A''s';
+  begin perform manna.backfill_gallery(); raise exception 'authenticated ran backfill';
+  exception when insufficient_privilege then null; end;
 end $$;
 rollback;
 
