@@ -36,6 +36,9 @@ export type Tx = {
   id: string; kind: TxKind; amount: number; occurred_on: string; account_id: string; to_account_id: string | null
   category_id: string | null; debt_id: string | null; recurring_id: string | null; note: string | null
   receipt_path?: string | null; created_at?: string
+  /** who and where (migration 20261130000000), and the total broken down into items */
+  person_id?: string | null; place_id?: string | null
+  items?: { name: string; amount: number; category_id: string | null }[] | null
   /** false = history only: counted in totals, budgets and the tithe, but not in account balances */
   affects_balance?: boolean
   /** place within its day once arranged (1 = top); null = never arranged */
@@ -187,6 +190,20 @@ export function balances(accounts: Account[], txs: Tx[]): Map<string, number> {
   return bal
 }
 
+/** Each broken-down item counts under its own category; what the items don't cover counts under the entry's. (Same as the app.) */
+export function categoryShares(t: Pick<Tx, 'amount' | 'category_id' | 'items'>): [string, number][] {
+  const out = new Map<string, number>()
+  let itemized = 0
+  for (const i of t.items ?? []) {
+    const cat = i.category_id ?? t.category_id
+    itemized += Number(i.amount)
+    if (cat) out.set(cat, (out.get(cat) ?? 0) + Number(i.amount))
+  }
+  const rest = round2(t.amount - itemized)
+  if (rest > 0 && t.category_id) out.set(t.category_id, (out.get(t.category_id) ?? 0) + rest)
+  return [...out]
+}
+
 export type MonthTotals = { income: number; spent: number; given: number; byCategory: Map<string, number> }
 
 export function monthTotals(txs: Tx[], month: string): MonthTotals {
@@ -197,7 +214,7 @@ export function monthTotals(txs: Tx[], month: string): MonthTotals {
     else if (t.kind === 'expense') out.spent += t.amount
     else if (t.kind === 'giving') out.given += t.amount
     else continue
-    if (t.category_id) out.byCategory.set(t.category_id, (out.byCategory.get(t.category_id) ?? 0) + t.amount)
+    for (const [cat, amt] of categoryShares(t)) out.byCategory.set(cat, (out.byCategory.get(cat) ?? 0) + amt)
   }
   out.income = round2(out.income)
   out.spent = round2(out.spent)
