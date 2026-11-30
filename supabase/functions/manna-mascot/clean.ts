@@ -6,6 +6,12 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/
 const str = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined)
 const money = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : null)
 
+const CHOICE_ALIASES: Record<string, string> = { account: 'account_id', to_account: 'to_account_id', category: 'category_id', date: 'occurred_on' }
+const canonChoice = (v: string | undefined) => {
+  const m = v?.match(/^([a-z_]+):(.*)$/s)
+  return m && CHOICE_ALIASES[m[1]] ? `${CHOICE_ALIASES[m[1]]}:${m[2]}` : v
+}
+
 export function cleanEntries(raw: unknown, c: Context, photoCount: number): EntryOut[] {
   const acc = new Set(c.accounts.map((a) => a.id))
   const cat = new Map(c.categories.map((x) => [x.id, x.kind]))
@@ -43,7 +49,7 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
       ...(str(e.question, 200) && { question: str(e.question, 200) }),
       ...(Array.isArray(e.choices) && {
         choices: (e.choices as Record<string, unknown>[])
-          .map((x) => ({ label: str(x?.label, 40), value: str(x?.value, 120) }))
+          .map((x) => ({ label: str(x?.label, 40), value: canonChoice(str(x?.value, 120)) }))
           .filter((x): x is { label: string; value: string } => !!x.label && !!x.value)
           .slice(0, 6),
       }),

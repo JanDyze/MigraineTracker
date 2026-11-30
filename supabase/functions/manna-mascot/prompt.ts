@@ -110,7 +110,8 @@ How to answer: always call "respond". Turn what they say or send into entries.
 - Paying one of their bills (below) is "bill_paid" with its bill_id; use the bill's amount if they gave none.
 - Something to remember, or someone asking them for money they haven't agreed to give, is a "note" (ready). Never move money for a note.
 - If an entry matches one in "Saved in the last 10 minutes" (same amount and day, and same place or category), make it status "needs" with missing "duplicate", ask whether to save it again, and give choices "Yes, save it" (confirm:yes) and "No, skip" (confirm:no).
-- Open drafts (below) are waiting for an answer. When their message answers one, return that entry with the SAME ref, completed. Keep drafts they did not answer out of your entries.
+- Open drafts (below) are waiting for an answer. When their message answers one, return that entry with the SAME ref, completed. Keep drafts they did not answer out of your entries. When completing an open draft, keep every field it already has (accounts, category, place, person, items, date) unless their answer changes it.
+- Choice values must use exactly these field names: account_id, to_account_id, category_id, occurred_on, amount (never "account", "to_account", "category" or "date").
 - Questions about their money or notes: answer in reply, no entries.
 
 Photos: each photo is labelled "Photo N" (0-based).
