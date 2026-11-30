@@ -29,8 +29,9 @@ check "complete message is ready" "r['entries'][0]['status']=='ready' and r['ent
 
 code=$(call "$(body 'bought groceries at puregold')"); [ "$code" = 200 ]
 check "missing amount asks" "r['entries'] and r['entries'][0]['status']=='needs' and r['entries'][0].get('missing')=='amount' and r['entries'][0].get('question')"
-DRAFT=$(python -c "import json;print(json.dumps([json.load(open('$KJ'))['entries'][0]]))")
-REF=$(python -c "import json;print(json.load(open('$KJ'))['entries'][0]['ref'])")
+# the app gives every card its own d- ref and sends open drafts with it
+REF=d-smoke001
+DRAFT=$(python -c "import json;e=json.load(open('$KJ'))['entries'][0];e['ref']='$REF';print(json.dumps([e]))")
 code=$(call "$(body '850' '[]' "$DRAFT")"); [ "$code" = 200 ]
 check "answer completes the draft" "r['entries'][0]['ref']=='$REF' and r['entries'][0]['status']=='ready' and r['entries'][0]['amount']==850"
 

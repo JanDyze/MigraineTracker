@@ -22,6 +22,11 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
     if (!KINDS.includes(kind)) continue
     const catKind = kind === 'income' || kind === 'giving' ? kind : 'expense'
     const okCat = (id: unknown) => typeof id === 'string' && cat.get(id) === catKind
+    // a chip that names an id must name one of theirs
+    const okChoice = (v: string) => {
+      const m = v.match(/^(account_id|to_account_id|category_id):(.*)$/s)
+      return !m || (m[1] === 'category_id' ? cat.has(m[2]) : acc.has(m[2]))
+    }
     const items = (Array.isArray(e.items) ? e.items : [])
       .slice(0, 40)
       .map((i: Record<string, unknown>) => ({ name: str(i.name, 80), amount: money(i.amount), category_id: okCat(i.category_id) ? (i.category_id as string) : null }))
@@ -50,7 +55,7 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
       ...(Array.isArray(e.choices) && {
         choices: (e.choices as Record<string, unknown>[])
           .map((x) => ({ label: str(x?.label, 40), value: canonChoice(str(x?.value, 120)) }))
-          .filter((x): x is { label: string; value: string } => !!x.label && !!x.value)
+          .filter((x): x is { label: string; value: string } => !!x.label && !!x.value && okChoice(x.value))
           .slice(0, 6),
       }),
     }
@@ -74,6 +79,8 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
     if (kind === 'bill_paid' && !entry.bill_id) need('what')
     if ((kind === 'lend' || kind === 'borrow') && !entry.person) need('what')
     if (entry.status === 'needs' && !entry.missing && entry.amount == null && kind !== 'note') entry.missing = 'amount'
+    // a question with nothing named as missing: keep it a question, so the app doesn't save over it
+    if (entry.status === 'needs' && !entry.missing && entry.amount != null) entry.missing = 'what'
     out.push(entry)
   }
   return out

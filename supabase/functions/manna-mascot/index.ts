@@ -15,6 +15,35 @@ import { current, refund, resetsOn, spend } from './usage.ts'
 const MODEL = Deno.env.get('MANNA_MODEL') ?? 'claude-haiku-5-5'
 const KEY = Deno.env.get('ANTHROPIC_API_KEY')
 const TYPES = ['image/jpeg', 'image/png', 'image/webp']
+// what one message may cost: list sizes, text lengths, and the whole system prompt
+const CAPS = { accounts: 100, categories: 150, people: 300, places: 300, bills: 100, notes: 50, recent: 20 }
+const MAX_DRAFTS = 10
+const MAX_DRAFTS_JSON = 8000
+const MAX_SYSTEM = 60_000
+
+/** A list from the app, at most n long, every string in it cut to `len` (note bodies to 300). */
+function capList<T>(v: T[] | undefined, n: number, len = 120): T[] {
+  const cut = (x: unknown, k?: string): unknown =>
+    typeof x === 'string'
+      ? x.slice(0, k === 'body' ? 300 : len)
+      : Array.isArray(x)
+        ? x.slice(0, 10).map((y) => cut(y))
+        : x && typeof x === 'object'
+          ? Object.fromEntries(Object.entries(x).map(([key, val]) => [key, cut(val, key)]))
+          : x
+  return (Array.isArray(v) ? v : []).filter((x) => x && typeof x === 'object').slice(0, n).map((x) => cut(x) as T)
+}
+
+/** Open drafts, at most 10 and 8000 characters of JSON; extra drafts are dropped. */
+function capDrafts(v: EntryOut[] | undefined): EntryOut[] {
+  const out: EntryOut[] = []
+  for (const d of (Array.isArray(v) ? v : []).slice(0, MAX_DRAFTS)) {
+    if (!d || typeof d !== 'object') continue
+    if (JSON.stringify([...out, d]).length > MAX_DRAFTS_JSON) break
+    out.push(d)
+  }
+  return out
+}
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -26,6 +55,8 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 type Body = {
   message?: string
   images?: { media_type: string; data: string }[]
+  /** older apps: one photo */
+  image?: { media_type: string; data: string }
   history?: { role: 'user' | 'assistant'; text: string }[]
   drafts?: EntryOut[]
   context?: Context
@@ -54,24 +85,27 @@ Deno.serve(async (req) => {
   if (body.usageOnly) return json({ usage: await current(who) })
 
   const message = String(body.message ?? '').slice(0, 1000).trim()
-  const images = Array.isArray(body.images) ? body.images : []
+  // older apps sent one photo as `image`
+  const images = Array.isArray(body.images) ? body.images : body.image ? [body.image] : []
   if (images.length > 4) return json({ error: 'Up to 4 photos at a time, please.' }, 400)
   if (images.some((i) => !TYPES.includes(i?.media_type) || typeof i?.data !== 'string' || i.data.length > 2_800_000))
     return json({ error: 'One of those photos is too big or not a picture I can read.' }, 400)
   const c = body.context
   if ((!message && !images.length) || !c || !Array.isArray(c.accounts) || !Array.isArray(c.categories)) return json({ error: 'Say something first.' }, 400)
-  const arr = <T>(v: T[] | undefined): T[] => (Array.isArray(v) ? v : [])
   const ctx: Context = {
-    today: c.today,
-    tithePercent: c.tithePercent,
-    accounts: arr(c.accounts),
-    categories: arr(c.categories),
-    people: arr(c.people),
-    places: arr(c.places),
-    bills: arr(c.bills),
-    notes: arr(c.notes),
-    recent: arr(c.recent),
+    today: String(c.today ?? '').slice(0, 10),
+    tithePercent: Number(c.tithePercent) || 0,
+    accounts: capList(c.accounts, CAPS.accounts),
+    categories: capList(c.categories, CAPS.categories),
+    people: capList(c.people, CAPS.people),
+    places: capList(c.places, CAPS.places),
+    bills: capList(c.bills, CAPS.bills),
+    notes: capList(c.notes, CAPS.notes),
+    recent: capList(c.recent, CAPS.recent),
   }
+  const drafts = capDrafts(body.drafts)
+  const prompt = system(ctx, drafts)
+  if (prompt.length > MAX_SYSTEM) return json({ error: 'That’s too much for KATY at once.' }, 400)
 
   // count it before Claude is asked; over the limit costs nothing
   let usage
@@ -99,15 +133,14 @@ Deno.serve(async (req) => {
       .map((m) => m && { role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.text || '(sent a photo)').slice(0, 1500) })
       .filter((m) => !!m)
     while (history[0]?.role === 'assistant') history.shift()
-    const drafts = (Array.isArray(body.drafts) ? body.drafts : []).slice(0, 10)
 
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'x-api-key': KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
       body: JSON.stringify({
         model: MODEL,
-        max_tokens: 2048,
-        system: system(ctx, drafts),
+        max_tokens: 4096,
+        system: prompt,
         tools: [TOOL],
         tool_choice: { type: 'tool', name: 'respond' },
         messages: [...history, { role: 'user', content }],
@@ -119,10 +152,15 @@ Deno.serve(async (req) => {
       return json({ error: 'KATY couldn’t think just now. Try again in a moment.' }, 502)
     }
     const out = await res.json()
+    // cut off part way: some entries may be missing, so say so rather than save half a receipt
+    if (out.stop_reason === 'max_tokens') {
+      await refund(who, images.length).catch(() => undefined)
+      return json({ error: 'That was a lot at once. Try fewer photos at a time.' }, 502)
+    }
     const call = (out.content ?? []).find((b: { type: string }) => b.type === 'tool_use')
     if (!call) {
       await refund(who, images.length).catch(() => undefined)
-      return json({ reply: 'Sorry, I didn’t catch that.', entries: [], photos: [], usage })
+      return json({ reply: 'Sorry, I didn’t catch that.', entries: [], photos: [], usage: { ...usage, used: Math.max(0, usage.used - 1 - images.length) } })
     }
     return json({
       reply: String(call.input.reply ?? '').slice(0, 1000),
