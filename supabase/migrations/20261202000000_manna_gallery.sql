@@ -15,9 +15,12 @@ create index gallery_user_idx on manna.gallery (user_id, created_at desc);
 
 alter table manna.gallery enable row level security;
 create policy "Owner reads" on manna.gallery for select to authenticated using ((select auth.uid()) = user_id);
-create policy "Owner inserts" on manna.gallery for insert to authenticated with check ((select auth.uid()) = user_id);
+-- a row added or changed by the app must point into the owner's own folder of the bucket
+create policy "Owner inserts" on manna.gallery for insert to authenticated
+  with check ((select auth.uid()) = user_id and split_part(path, '/', 1) = (select auth.uid())::text);
 create policy "Owner updates" on manna.gallery for update to authenticated
-  using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id and split_part(path, '/', 1) = (select auth.uid())::text);
 create policy "Owner deletes" on manna.gallery for delete to authenticated using ((select auth.uid()) = user_id);
 revoke all on manna.gallery from anon;
 grant select, insert, update, delete on manna.gallery to authenticated;
@@ -92,14 +95,17 @@ create trigger places_same_owner before insert or update on manna.places
 create trigger people_same_owner before insert or update on manna.people
   for each row execute function manna.check_same_owner();
 
--- deleting a gallery image clears it wherever it was the picture, including inside entries' items
--- (one statement per entry, so the same-owner trigger never sees a stale reference)
+-- deleting a gallery image clears it wherever it was the picture, including inside entries' items, and an older
+-- photo_path that pointed at the same file (one statement per entry, so the same-owner trigger never sees a stale
+-- reference)
 create function manna.clear_gallery_uses() returns trigger
 language plpgsql security definer set search_path = '' as $$
 declare v text := 'gallery:' || old.id;
 begin
   update manna.places set picture = null where user_id = old.user_id and picture = v;
   update manna.people set picture = null where user_id = old.user_id and picture = v;
+  update manna.places set photo_path = null where user_id = old.user_id and photo_path = old.path;
+  update manna.people set photo_path = null where user_id = old.user_id and photo_path = old.path;
   update manna.transactions t
      set picture = case when t.picture = v then null else t.picture end,
          items = case when jsonb_typeof(t.items) = 'array' then
