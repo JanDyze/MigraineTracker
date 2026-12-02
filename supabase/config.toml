@@ -403,6 +403,11 @@ deno_version = 2
 [functions.manna-mcp]
 verify_jwt = false
 
+# Manna's reminders: pg_cron calls it with a shared secret (MANNA_NOTIFY_SECRET), not a Supabase login. The app's
+# calls carry the person's login, which the function checks itself.
+[functions.manna-notify]
+verify_jwt = false
+
 [analytics]
 enabled = true
 port = 54327
