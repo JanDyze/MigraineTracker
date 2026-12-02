@@ -586,6 +586,37 @@ const deletePerson: Tool = {
   },
 }
 
+// ---------------------------------------------------------------- their photos (My gallery)
+
+const listGallery: Tool = {
+  name: 'list_gallery',
+  title: 'Their photos',
+  description:
+    'The photos they keep in My gallery (their iced coffee, a store front, a person), newest first, with a label and how many entries, places and people use each. Use an id as picture "gallery:<id>" on add_entry or update_entry. New photos are added in the app or by sending them to KATY; they can\'t be uploaded here. Each has a link to look at it (good for an hour).',
+  inputSchema: obj({ search: S('Words in a photo\'s label.') }),
+  readOnly: true,
+  async run(a, { db }) {
+    const d = await db.load()
+    const words = text(a, 'search')
+    const rows = (d.gallery ?? [])
+      .filter((g) => !words || lower(g.label ?? '').includes(lower(words)))
+      .sort((x, y) => (y.created_at ?? '').localeCompare(x.created_at ?? ''))
+      .slice(0, 60)
+    return {
+      photos: await Promise.all(
+        rows.map(async (g) => {
+          const v = `gallery:${g.id}`
+          return {
+            id: g.id, picture: v, label: g.label, added_on: g.created_at?.slice(0, 10) ?? null,
+            used_by: { entries: d.transactions.filter((t) => t.picture === v).length, places: (d.places ?? []).filter((p) => p.picture === v).length, people: d.people.filter((p) => p.picture === v).length },
+            link: await db.photoUrl(g.path),
+          }
+        }),
+      ),
+    }
+  },
+}
+
 // ---------------------------------------------------------------- places (stores and establishments)
 
 function pickPlace(d: Data, ref: string | null) {
@@ -1060,7 +1091,7 @@ export const MANAGE_TOOLS: Tool[] = [
   listCategories, addCategory, updateCategory, deleteCategory, setBudget,
   addBill, updateBill, deleteBill,
   addPerson, updatePerson, deletePerson, updateLoan, deleteLoan,
-  listPlaces, addPlace, updatePlace, deletePlace,
+  listPlaces, addPlace, updatePlace, deletePlace, listGallery,
   addGoal, updateGoal, deleteGoal, listGoalEntries, updateGoalEntry, deleteGoalEntry,
   deleteNote, updateSettings,
   listChecks, recordCheck, deleteCheck,

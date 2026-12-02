@@ -176,6 +176,7 @@ export function entryView(t: Tx, n: Names) {
     }),
     note: t.note,
     ...(t.details && { details: t.details }),
+    ...(t.picture && { picture: t.picture }),
     ...(t.affects_balance === false && { history_only: true }),
     ...(isFix(t) && { balance_fix: 'from a month-end check: moves the balance, not counted as spending or income' }),
     ...(t.receipt_path && { has_receipt_photo: true }),
@@ -329,6 +330,20 @@ export function feeRow(d: Data, main: Pick<Tx, 'kind' | 'account_id' | 'occurred
     kind: 'expense', amount, occurred_on: main.occurred_on, account_id: main.account_id, to_account_id: null, category_id: cat?.id ?? null,
     debt_id: null, recurring_id: null, note: /\bfee$/i.test(what) ? what : `${what} fee`, ...(main.affects_balance === false && { affects_balance: false }),
   }
+}
+
+export const PICTURE_ARG = S('The entry\'s picture in the app\'s lists: "icon:<name>" (a Manna icon, e.g. icon:icedcoffee, icon:food), "brand:<key>" (a store logo, e.g. brand:jollibee), or "gallery:<id>" (one of their own photos, from list_gallery). An empty string clears it, so the store\'s picture or the icon shows again.')
+
+/** A picture from an argument, checked against the shapes the database takes; a gallery photo must be theirs. undefined = not given. */
+export function pictureArg(a: Args, d: Data): string | null | undefined {
+  if (a.picture === undefined) return undefined
+  const v = text(a, 'picture', { max: 60 })
+  if (!v) return null
+  if (/^(icon|brand):[a-z0-9-]{1,40}$/.test(v)) return v
+  const m = v.match(/^gallery:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/)
+  if (m && (d.gallery ?? []).some((g) => g.id === m[1])) return v
+  if (m) throw new ToolError('No photo with that id in their gallery. See list_gallery.')
+  throw new ToolError('"picture" should look like icon:icedcoffee, brand:jollibee or gallery:<id from list_gallery>.')
 }
 
 export function itemsFit(items: TxItem[], amount: number) {
@@ -669,6 +684,7 @@ const addEntry: Tool = {
     person: PERSON_ARG,
     items: ITEMS_ARG,
     fee: N('A fee charged with it, in pesos (e.g. the Wise or InstaPay fee on a transfer): saved as a separate expense from the same account on the same day.'),
+    picture: PICTURE_ARG,
     history_only: HISTORY_ONLY,
   }, ['kind', 'amount', 'account']),
   readOnly: false,
@@ -680,7 +696,8 @@ const addEntry: Tool = {
     const occurred_on = day(a, 'date', today)!
     const note = text(a, 'note', { max: 200 })
     const details = text(a, 'details', { max: 2000 })
-    const row: Partial<Tx> = { kind, amount, occurred_on, account_id: account.id, note, ...(details && { details }), to_account_id: null, category_id: null, debt_id: null, recurring_id: null, ...historyRow(a) }
+    const picture = pictureArg(a, d)
+    const row: Partial<Tx> = { kind, amount, occurred_on, account_id: account.id, note, ...(details && { details }), ...(picture && { picture }), to_account_id: null, category_id: null, debt_id: null, recurring_id: null, ...historyRow(a) }
     let to: Account | null = null
     let cat: Category | null = null
     if (kind === 'transfer') {
@@ -730,6 +747,7 @@ const updateEntry: Tool = {
     category: S('New category of the same kind (name or id).'),
     note: S('New note (the entry\'s title); an empty string clears it.', { maxLength: 200 }),
     details: S('New details (longer context kept with it); an empty string clears them.', { maxLength: 2000 }),
+    picture: PICTURE_ARG,
     place: { ...PLACE_ARG, description: `${PLACE_ARG.description} An empty string clears it.` },
     person: { ...PERSON_ARG, description: `${PERSON_ARG.description} An empty string clears it.` },
     items: { ...ITEMS_ARG, type: ['array', 'null'], description: `${ITEMS_ARG.description} Replaces the whole breakdown; [] or null clears it.` },
@@ -762,6 +780,8 @@ const updateEntry: Tool = {
     }
     if (typeof a.note === 'string') patch.note = text(a, 'note', { max: 200 })
     if (typeof a.details === 'string') patch.details = text(a, 'details', { max: 2000 })
+    const picture = pictureArg(a, d)
+    if (picture !== undefined) patch.picture = picture
     const history = flag(a, 'history_only')
     if (history != null) patch.affects_balance = !history
     // where, who and the breakdown
@@ -780,7 +800,7 @@ const updateEntry: Tool = {
     if (items) patch.items = items.length ? items : null
     const finalItems = patch.items !== undefined ? patch.items : t.items
     if (finalItems?.length && ('amount' in patch || 'items' in patch)) itemsFit(finalItems, patch.amount ?? t.amount)
-    if (!Object.keys(patch).length) throw new ToolError('Nothing to change: give at least one of amount, date, account, to_account, category, note, details, place, person, items or history_only.')
+    if (!Object.keys(patch).length) throw new ToolError('Nothing to change: give at least one of amount, date, account, to_account, category, note, details, picture, place, person, items or history_only.')
     const saved = await db.update('transactions', t.id, patch)
     const n = names(d)
     if (added.length) return { before: entryView(t, n), after: entryView(saved, n), added, ...balancesAfter(d, t, saved, patch, n) }

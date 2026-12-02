@@ -22,6 +22,8 @@ export type Budget = { id: string; category_id: string; amount: number }
 export type Person = { id: string; name: string; note: string | null; photo_path?: string | null; picture?: string | null }
 /** A store or establishment the money went to or came from (migration 20261130000000). */
 export type Place = { id: string; name: string; note: string | null; photo_path?: string | null; picture?: string | null }
+/** One of their own photos, kept to use as a picture (migration 20261202000000). */
+export type GalleryImage = { id: string; path: string; label: string | null; created_at?: string }
 /** One line of a broken-down total; items add up to at most the entry's amount. */
 export type TxItem = { name: string; amount: number; category_id: string | null; picture?: string | null }
 export type Debt = {
@@ -44,6 +46,8 @@ export type Tx = {
   id: string; kind: TxKind; amount: number; occurred_on: string; account_id: string; to_account_id: string | null
   category_id: string | null; debt_id: string | null; recurring_id: string | null; note: string | null
   receipt_path?: string | null; created_at?: string
+  /** the entry's own picture: icon:<name>, brand:<key> or gallery:<id> (migration 20261202000000) */
+  picture?: string | null
   /** who and where (migration 20261130000000), and the total broken down into items */
   person_id?: string | null; place_id?: string | null
   items?: TxItem[] | null
@@ -79,11 +83,11 @@ export type BalanceCheck = {
 
 export type Tables = {
   accounts: Account; categories: Category; budgets: Budget; people: Person; places: Place; debts: Debt; goals: Goal
-  goal_entries: GoalEntry; recurring: Recurring; transactions: Tx; notes: Note; balance_checks: BalanceCheck
+  goal_entries: GoalEntry; recurring: Recurring; transactions: Tx; notes: Note; balance_checks: BalanceCheck; gallery: GalleryImage
 }
 export type TableName = keyof Tables
 export type Data = { settings: Settings } & { [T in TableName]: Tables[T][] }
-export const TABLES: TableName[] = ['accounts', 'categories', 'budgets', 'people', 'places', 'debts', 'goals', 'goal_entries', 'recurring', 'transactions', 'notes', 'balance_checks']
+export const TABLES: TableName[] = ['accounts', 'categories', 'budgets', 'people', 'places', 'debts', 'goals', 'goal_entries', 'recurring', 'transactions', 'notes', 'balance_checks', 'gallery']
 
 // Postgres numeric arrives as a string; keep money as numbers everywhere.
 const MONEY = ['opening_balance', 'amount', 'principal', 'target', 'tithe_percent', 'tithe_amount', 'recorded', 'actual', 'credit_limit'] as const

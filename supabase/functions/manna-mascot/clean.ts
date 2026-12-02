@@ -106,7 +106,7 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
 }
 
 export function cleanPhotos(raw: unknown, photoCount: number): PhotoUse[] {
-  const uses = ['receipt', 'place', 'person', 'other']
+  const uses = ['receipt', 'item', 'place', 'person', 'other']
   return (Array.isArray(raw) ? raw : [])
     .filter((p: Record<string, unknown>) => Number.isInteger(p?.index) && (p.index as number) >= 0 && (p.index as number) < photoCount && uses.includes(p.use as string))
     .map((p: Record<string, unknown>) => ({ index: p.index as number, use: p.use as PhotoUse['use'], ...(str(p.name, 80) && { name: str(p.name, 80) }) }))

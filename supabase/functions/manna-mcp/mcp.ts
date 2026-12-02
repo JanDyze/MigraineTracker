@@ -14,6 +14,7 @@ export const INSTRUCTIONS = `These tools read and record one person's Manna: a m
 Vocabulary, because it is not always the obvious one:
 - An entry is any movement of money. Its kind is expense (spending), income, giving (tithes, offerings, missions, helping others; counted apart from spending), transfer (between their own accounts, which changes no totals), or loan money out/in.
 - Spending, income and giving can name a place (the store or establishment) and a person (who it was spent on, sent to, given to or received from), and break the total into items ("Graham nests x13"). Activity → Insights ranks places, people and items from these, so an entry with none of them doesn't show there. list_entries shows them; add_entry and update_entry set them; tag_entries sets a place or person on many entries at once.
+- An entry can have its own picture (shown in the app's lists instead of the store's or the icon): an icon, a store logo, or one of their photos from list_gallery. Photos can't be uploaded through these tools; they add them in the app or by sending them to KATY.
 - Accounts are where money sits: cash wallet, GCash/Maya, banks, credit cards (a negative balance is card debt), savings.
 - Budgets are a standing monthly limit per spending category. "Per day left" is what can still be spent each remaining day this month.
 - The tithe is a share (tithe_percent) of the month's income, or a set amount each month (tithe_fixed_amount) when they chose one; either way it is compared with giving in a "Tithe" category.

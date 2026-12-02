@@ -52,7 +52,7 @@ export type EntryOut = {
   question?: string
   choices?: { label: string; value: string }[]
 }
-export type PhotoUse = { index: number; use: 'receipt' | 'place' | 'person' | 'other'; name?: string }
+export type PhotoUse = { index: number; use: 'receipt' | 'item' | 'place' | 'person' | 'other'; name?: string }
 
 export const TOOL = {
   name: 'respond',
@@ -96,7 +96,7 @@ export const TOOL = {
             debt_id: { type: 'string', description: 'loan_paid only: the id of the loan from the list.' },
             frequency: { type: 'string', enum: [...FREQUENCIES], description: 'bill_new only: how often it comes (default monthly).' },
             next_due: { type: 'string', description: 'bill_new only: YYYY-MM-DD it is next due, if they said (e.g. "on the 15th" is the next 15th).' },
-            photo_indexes: { type: 'array', items: { type: 'integer' }, description: 'Indexes (0-based) of the receipt photos this entry was read from.' },
+            photo_indexes: { type: 'array', items: { type: 'integer' }, description: 'Indexes (0-based) of the photos that belong to this entry: the receipts it was read from, and a photo of the thing itself.' },
             missing: { type: 'string', enum: [...MISSING], description: 'needs only: what is missing.' },
             question: { type: 'string', description: 'needs only: one short question about the missing thing.' },
             choices: {
@@ -111,7 +111,7 @@ export const TOOL = {
       photos: {
         type: 'array',
         description: 'What each photo is, when photos were sent.',
-        items: { type: 'object', properties: { index: { type: 'integer' }, use: { type: 'string', enum: ['receipt', 'place', 'person', 'other'] }, name: { type: 'string', description: 'For place or person: whose picture it is.' } }, required: ['index', 'use'] },
+        items: { type: 'object', properties: { index: { type: 'integer' }, use: { type: 'string', enum: ['receipt', 'item', 'place', 'person', 'other'], description: 'item: the thing itself (a drink, a dish, something bought); it becomes that entry\'s picture.' }, name: { type: 'string', description: 'For place or person: whose picture it is.' } }, required: ['index', 'use'] },
       },
     },
     required: ['reply', 'entries'],
@@ -155,6 +155,7 @@ How to answer: always call "respond". Turn what they say or send into entries.
 
 Photos: each photo is labelled "Photo N" (0-based).
 - A receipt: read the store (place), the TOTAL actually paid (after discounts and VAT; never a subtotal, change or cash tendered), the printed date, the payment method, and every line item with its price. One receipt = one entry with photo_indexes. Two photos of the same receipt (pages) = one entry with both indexes. Separate receipts = separate entries.
+- A photo of the thing itself (their iced coffee, a meal, something they bought), usually sent with the amount typed: photos[] use "item", and put its index in that entry's photo_indexes. It becomes the entry's picture; don't try to read a total from it.
 - A storefront or sign: photos[] use "place" with the place name. A person: use "person" with their name only if they told you who it is.
 - If you can't tell how photos go together, return one "needs" entry with missing "grouping" and choices like "One receipt" / "Separate receipts".
 - If you can't read a total, return status "needs", missing "amount", and keep what you could read (place, items, date).
