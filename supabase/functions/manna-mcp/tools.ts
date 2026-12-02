@@ -1008,10 +1008,12 @@ const recordLoanPayment: Tool = {
 const addToGoal: Tool = {
   name: 'add_to_goal',
   title: 'Add to a savings goal',
-  description: 'Set money aside for a savings goal, or take some back out with a negative amount. This only tracks the goal; it doesn\'t move money between accounts (use a transfer for that).',
+  description: 'Set money aside for a savings goal, or take some back out with a negative amount. If the person keeps goal money in a savings account (as the app does by default), also give move_from and move_to: it then records the transfer too (e.g. GCash → their savings account when adding, savings → GCash when taking out), so the money stops looking spendable. Without them it only tracks the goal.',
   inputSchema: obj({
     goal: S('The goal\'s id (from list_goals) or its exact name.'),
     amount: N('Pesos to add; negative to take out.'),
+    move_from: S('Optional: the account the money leaves (adding: e.g. GCash; taking out: the savings account).'),
+    move_to: S('Optional: the account it goes to (adding: the savings account; taking out: e.g. GCash).'),
     date: DATE('When (default today).'),
     note: S('Optional note.', { maxLength: 200 }),
   }, ['goal', 'amount']),
@@ -1023,8 +1025,33 @@ const addToGoal: Tool = {
     const amount = money(a, 'amount', { required: true, allowNegative: true })!
     const saved = goalSaved(goal, d.goal_entries)
     if (amount < 0 && -amount > saved + 0.005) throw new ToolError(`Only ₱${saved} is set aside for "${goal.name}".`)
-    const entry = await db.insert('goal_entries', { goal_id: goal.id, amount, occurred_on: day(a, 'date', today)!, note: text(a, 'note', { max: 200 }) })
-    return { recorded: { goal: goal.name, amount: entry.amount, date: entry.occurred_on, note: entry.note }, goal: goalView(goal, { ...d, goal_entries: [...d.goal_entries, entry] }, today) }
+    const fromRef = text(a, 'move_from')
+    const toRef = text(a, 'move_to')
+    if (Boolean(fromRef) !== Boolean(toRef)) throw new ToolError('Give both move_from and move_to to move the money, or neither to only track the goal.')
+    const from = fromRef ? pickAccount(d, fromRef, 'move_from') : null
+    const to = toRef ? pickAccount(d, toRef, 'move_to') : null
+    if (from && to && from.id === to.id) throw new ToolError('move_from and move_to should be different accounts.')
+    const on = day(a, 'date', today)!
+    const entry = await db.insert('goal_entries', { goal_id: goal.id, amount, occurred_on: on, note: text(a, 'note', { max: 200 }) })
+    let moved: Tx | null = null
+    if (from && to) {
+      try {
+        moved = await db.insert('transactions', {
+          kind: 'transfer', amount: Math.abs(amount), occurred_on: on, account_id: from.id, to_account_id: to.id, category_id: null,
+          debt_id: null, recurring_id: null, note: amount > 0 ? `${goal.name} goal` : `From the ${goal.name} goal`,
+        })
+      } catch (err) {
+        // the goal and the money move together, or not at all
+        await db.remove('goal_entries', entry.id).catch(() => {})
+        throw err
+      }
+    }
+    const after = moved ? balances(d.accounts, [...d.transactions, moved]) : null
+    return {
+      recorded: { goal: goal.name, amount: entry.amount, date: entry.occurred_on, note: entry.note },
+      ...(moved && after && { moved: { from: from!.name, to: to!.name, amount: moved.amount, balances_now: { [from!.name]: after.get(from!.id), [to!.name]: after.get(to!.id) } } }),
+      goal: goalView(goal, { ...d, goal_entries: [...d.goal_entries, entry] }, today),
+    }
   },
 }
 

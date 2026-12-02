@@ -50,7 +50,7 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
       kind,
       amount: money(e.amount),
       ...(acc.has(e.account_id as string) && { account_id: e.account_id as string }),
-      ...(kind === 'transfer' && acc.has(e.to_account_id as string) && { to_account_id: e.to_account_id as string }),
+      ...((kind === 'transfer' || kind === 'goal_add') && acc.has(e.to_account_id as string) && { to_account_id: e.to_account_id as string }),
       ...(e.account_assumed === true && { account_assumed: true }),
       ...(okCat(e.category_id) && { category_id: e.category_id as string }),
       ...(str(e.place, 80) && { place: str(e.place, 80) }),
