@@ -94,6 +94,8 @@ function spending(d: Data, from: string, to: string) {
   let given = 0
   let income = 0
   for (const t of txs) {
+    // balance fixes from a month-end check aren't spending or income
+    if (t.is_adjustment) continue
     if (t.kind === 'expense') {
       spent += t.amount
       const name = d.categories.find((c) => c.id === t.category_id)?.name ?? 'Other'

@@ -3,7 +3,7 @@
 // Supabase in the Edge Function and against in-memory rows in the tests.
 import {
   type Account, type Category, type CategoryKind, type Data, type Debt, type Note, type Settings, type TableName, type Tables, type Tx, type TxItem,
-  addDays, balances, cardStatus, debtLeft, debtPaid, daysBetween, dueLabel, endOfMonth, frequencyLabel, goalSaved, isDate, monthOf, monthPlan,
+  addDays, balances, cardStatus, debtLeft, debtPaid, daysBetween, dueLabel, endOfMonth, frequencyLabel, goalSaved, isDate, isFix, monthOf, monthPlan,
   moneyPicture, monthTotals, nextDue, round2, shiftMonth, tithe, withinDay,
 } from './money.ts'
 
@@ -177,6 +177,7 @@ export function entryView(t: Tx, n: Names) {
     note: t.note,
     ...(t.details && { details: t.details }),
     ...(t.affects_balance === false && { history_only: true }),
+    ...(isFix(t) && { balance_fix: 'from a month-end check: moves the balance, not counted as spending or income' }),
     ...(t.receipt_path && { has_receipt_photo: true }),
   }
 }
@@ -489,12 +490,14 @@ const listEntries: Tool = {
       })
       .sort((x, y) => y.occurred_on.localeCompare(x.occurred_on) || withinDay(x, y))
 
-    const total = (k: Tx['kind']) => round2(matched.filter((t) => t.kind === k).reduce((s, t) => s + t.amount, 0))
+    // balance fixes are listed, but they aren't spending or income
+    const total = (k: Tx['kind']) => round2(matched.filter((t) => t.kind === k && !isFix(t)).reduce((s, t) => s + t.amount, 0))
     return {
       from: from === '0000-01-01' ? null : from,
       to: to === '9999-12-31' ? null : to,
       matched: matched.length,
       ...(matched.some((t) => t.affects_balance === false) && { history_only_entries: matched.filter((t) => t.affects_balance === false).length }),
+      ...(matched.some(isFix) && { balance_fixes: matched.filter(isFix).length }),
       truncated: matched.length > max,
       totals: { income: total('income'), spent: total('expense'), given: total('giving'), transferred: total('transfer'), loan_money_out: total('debt_out'), loan_money_in: total('debt_in') },
       entries: matched.slice(0, max).map((t) => entryView(t, n)),
@@ -531,7 +534,7 @@ const spendingReport: Tool = {
           ...(b != null && { left: round2(b - spent), pct_used: Math.round((spent / b) * 100), over_budget: spent > b }),
         }
       })
-    const uncategorised = round2(d.transactions.filter((t) => monthOf(t.occurred_on) === month && t.kind === 'expense' && !t.category_id).reduce((s, t) => s + t.amount, 0))
+    const uncategorised = round2(d.transactions.filter((t) => monthOf(t.occurred_on) === month && t.kind === 'expense' && !t.category_id && !isFix(t)).reduce((s, t) => s + t.amount, 0))
     return {
       month,
       income: totals.income,

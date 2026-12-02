@@ -944,7 +944,7 @@ const recordCheck: Tool = {
   name: 'record_month_check',
   title: 'Do the month-end check',
   description:
-    'Close a month the way the app\'s "Close <month>" does: for each account, what it really holds now. Each difference from the record is either logged (fix "spent": spending they forgot to log; "found": money in they forgot to log; both dated today in "Other") or left with a note ("leave"). The default fix is spent for less, found for more. Month defaults to the one being closed (last month during the first 7 days).',
+    'Close a month the way the app\'s "Close <month>" does: for each account, what it really holds now. Each difference from the record is either fixed (a balance fix dated today: it moves the account to what was counted and is NOT counted as spending or income; fix "spent" for less, "found" for more, or "fix" for either) or left with a note ("leave"). The default is to fix it. Month defaults to the one being closed (last month during the first 7 days).',
   inputSchema: obj({
     month: S('The month being closed, YYYY-MM.', { pattern: '^\\d{4}-\\d{2}$' }),
     accounts: {
@@ -953,7 +953,7 @@ const recordCheck: Tool = {
       items: obj({
         account: S('Account name or id.'),
         actual: N('What it really holds now, in pesos (negative for card debt).'),
-        fix: S('What to do with a difference.', { enum: ['spent', 'found', 'leave'] }),
+        fix: S('What to do with a difference: "fix" (or "spent"/"found") makes a balance fix; "leave" just notes it.', { enum: ['fix', 'spent', 'found', 'leave'] }),
         note: S('Optional note.', { maxLength: 200 }),
       }, ['account', 'actual']),
     },
@@ -964,8 +964,6 @@ const recordCheck: Tool = {
     const month = text(a, 'month') ?? (Number(today.slice(8, 10)) <= 7 ? shiftMonth(monthOf(today), -1) : monthOf(today))
     if (!Array.isArray(a.accounts) || !a.accounts.length) throw new ToolError('"accounts" should list at least one account with what it really holds.')
     const bal = balances(d.accounts, d.transactions)
-    const other = (kind: 'expense' | 'income') =>
-      d.categories.find((c) => c.kind === kind && c.name === 'Other' && !c.archived) ?? d.categories.find((c) => c.kind === kind && !c.archived)
     const label = new Date(`${month}-01T00:00:00Z`).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
     // check every account first, so a mistake in one saves nothing at all
     const plan = (a.accounts as Args[]).map((item) => {
@@ -975,7 +973,8 @@ const recordCheck: Tool = {
       if (typeof actual !== 'number' || !Number.isFinite(actual)) throw new ToolError(`"actual" for ${acc.name} should be a number of pesos.`)
       const recorded = round2(bal.get(acc.id) ?? 0)
       const diff = round2(round2(actual) - recorded)
-      const fix = item.fix ? oneOf(item, 'fix', ['spent', 'found', 'leave'] as const) : diff < 0 ? 'spent' : diff > 0 ? 'found' : 'leave'
+      const asked = item.fix ? oneOf(item, 'fix', ['fix', 'spent', 'found', 'leave'] as const) : diff ? 'fix' : 'leave'
+      const fix = asked === 'fix' ? (diff < 0 ? 'spent' : diff > 0 ? 'found' : 'leave') : asked
       if (fix === 'spent' && diff > 0) throw new ToolError(`${acc.name} has more than recorded; use fix "found" or "leave".`)
       if (fix === 'found' && diff < 0) throw new ToolError(`${acc.name} has less than recorded; use fix "spent" or "leave".`)
       return { acc, actual: round2(actual), recorded, diff, fix, note: text(item, 'note', { max: 200 }) }
@@ -987,12 +986,12 @@ const recordCheck: Tool = {
       if (diff !== 0 && fix !== 'leave') {
         const kind = fix === 'spent' ? 'expense' : 'income'
         adjustment = await db.insert('transactions', {
-          kind, amount: Math.abs(diff), occurred_on: today, account_id: acc.id, to_account_id: null, category_id: other(kind)?.id ?? null,
-          debt_id: null, recurring_id: null, note: fix === 'spent' ? `Not logged (${label} check)` : `Found (${label} check)`,
+          kind, amount: Math.abs(diff), occurred_on: today, account_id: acc.id, to_account_id: null, category_id: null,
+          debt_id: null, recurring_id: null, note: `Balance fix (${label} check)`, is_adjustment: true,
         })
       }
       const saved = await db.insert('balance_checks', { checked_on: today, month, account_id: acc.id, recorded, actual, adjustment_id: adjustment?.id ?? null, note })
-      out.push({ ...checkView(saved, d), logged_as: adjustment ? (fix === 'spent' ? 'spending not logged' : 'money in not logged') : 'left as is' })
+      out.push({ ...checkView(saved, d), logged_as: adjustment ? `balance fix (${fix === 'spent' ? 'less' : 'more'} than recorded; not counted as spending or income)` : 'left as is' })
     }
     return { month, checks: out }
   },
