@@ -38,6 +38,7 @@ export type EntryOut = {
   person?: string
   items?: { name: string; amount: number; category_id: string | null }[]
   note?: string
+  details?: string
   occurred_on?: string
   remind_on?: string | null
   bill_id?: string
@@ -86,6 +87,7 @@ export const TOOL = {
               items: { type: 'object', properties: { name: { type: 'string' }, amount: { type: 'number' }, category_id: { type: ['string', 'null'], description: 'Only when the item belongs in a different category from the entry; else null.' } }, required: ['name', 'amount'] },
             },
             note: { type: 'string', description: 'Short label, like "Lunch" or "Groceries". For a note: the full thing to remember, tidied.' },
+            details: { type: 'string', description: 'Only when they gave more context than the label (who it was split with, why, what to remember about it): that context, in their words, tidied. Usually leave it out.' },
             occurred_on: { type: 'string', description: 'YYYY-MM-DD. Today unless they said otherwise or the receipt shows a date (never a future date).' },
             remind_on: { type: 'string', description: 'Notes only: YYYY-MM-DD to bring it up again, if they said when.' },
             bill_id: { type: 'string', description: 'bill_paid only: the id of the bill from the list.' },

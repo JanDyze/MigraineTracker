@@ -175,6 +175,7 @@ export function entryView(t: Tx, n: Names) {
       items: t.items.map((i) => ({ name: i.name, amount: i.amount, ...(i.category_id && { category: n.category.get(i.category_id) ?? null }) })),
     }),
     note: t.note,
+    ...(t.details && { details: t.details }),
     ...(t.affects_balance === false && { history_only: true }),
     ...(t.receipt_path && { has_receipt_photo: true }),
   }
@@ -437,7 +438,7 @@ const listEntries: Tool = {
     person: S('Person on the entry (spent on, sent to, received from) or in its loan; name or id, part of a name works.'),
     item: S('Words in a broken-down item\'s name, like "graham".'),
     untagged: S('Only spending, income and giving with no place (or no person) yet.', { enum: ['place', 'person'] }),
-    search: S('Words to look for in the note, category, account, place, person, items or bill.'),
+    search: S('Words to look for in the note, details, category, account, place, person, items or bill.'),
     limit: N('How many to return (default 50, at most 200).'),
   }),
   readOnly: true,
@@ -481,7 +482,7 @@ const listEntries: Tool = {
       .filter((t) => {
         if (!words) return true
         const loan = t.debt_id ? n.debt.get(t.debt_id) : undefined
-        const hay = [t.note, t.category_id && n.category.get(t.category_id), n.account.get(t.account_id), t.to_account_id && n.account.get(t.to_account_id),
+        const hay = [t.note, t.details, t.category_id && n.category.get(t.category_id), n.account.get(t.account_id), t.to_account_id && n.account.get(t.to_account_id),
           loan?.title, loan && n.person.get(loan.person_id), t.recurring_id && n.bill.get(t.recurring_id),
           t.place_id && n.place.get(t.place_id), t.person_id && n.person.get(t.person_id), ...(t.items ?? []).map((i) => i.name)].filter(Boolean).join(' ').toLowerCase()
         return hay.includes(words)
@@ -659,7 +660,8 @@ const addEntry: Tool = {
     to_account: S('Transfers only: the account it went to.'),
     category: S('A category of the same kind. Left out: "Other" when that kind has one.'),
     date: DATE('When it happened (default today).'),
-    note: S('Short label, like "Lunch at Jollibee".', { maxLength: 200 }),
+    note: S('Short label, like "Lunch at Jollibee". It is the entry\'s title in the app.', { maxLength: 200 }),
+    details: S('Optional longer context to keep with it (who it was split with, why, what to remember), only when they gave some.', { maxLength: 2000 }),
     place: PLACE_ARG,
     person: PERSON_ARG,
     items: ITEMS_ARG,
@@ -674,7 +676,8 @@ const addEntry: Tool = {
     const account = pickAccount(d, text(a, 'account', { required: true })!)
     const occurred_on = day(a, 'date', today)!
     const note = text(a, 'note', { max: 200 })
-    const row: Partial<Tx> = { kind, amount, occurred_on, account_id: account.id, note, to_account_id: null, category_id: null, debt_id: null, recurring_id: null, ...historyRow(a) }
+    const details = text(a, 'details', { max: 2000 })
+    const row: Partial<Tx> = { kind, amount, occurred_on, account_id: account.id, note, ...(details && { details }), to_account_id: null, category_id: null, debt_id: null, recurring_id: null, ...historyRow(a) }
     let to: Account | null = null
     let cat: Category | null = null
     if (kind === 'transfer') {
@@ -714,7 +717,7 @@ const updateEntry: Tool = {
   name: 'update_entry',
   title: 'Correct an entry',
   description:
-    'Fix or fill in an entry found with list_entries: its amount, date, account, category, note, place, person, items, or whether it is history only (history_only: true stops it moving a balance; false makes it count again). An empty place or person clears it; items replace the whole breakdown (an empty list clears it). To tag many entries with the same place or person at once, use tag_entries. The kind can\'t change; to change it, delete_entry and record it again.',
+    'Fix or fill in an entry found with list_entries: its amount, date, account, category, note (its title), details (longer context), place, person, items, or whether it is history only (history_only: true stops it moving a balance; false makes it count again). An empty place or person clears it; items replace the whole breakdown (an empty list clears it). To tag many entries with the same place or person at once, use tag_entries. The kind can\'t change; to change it, delete_entry and record it again.',
   inputSchema: obj({
     id: S('The entry\'s id.'),
     amount: N('New amount in pesos.'),
@@ -722,7 +725,8 @@ const updateEntry: Tool = {
     account: S('New account (name or id).'),
     to_account: S('Transfers only: new destination account.'),
     category: S('New category of the same kind (name or id).'),
-    note: S('New note; an empty string clears it.', { maxLength: 200 }),
+    note: S('New note (the entry\'s title); an empty string clears it.', { maxLength: 200 }),
+    details: S('New details (longer context kept with it); an empty string clears them.', { maxLength: 2000 }),
     place: { ...PLACE_ARG, description: `${PLACE_ARG.description} An empty string clears it.` },
     person: { ...PERSON_ARG, description: `${PERSON_ARG.description} An empty string clears it.` },
     items: { ...ITEMS_ARG, type: ['array', 'null'], description: `${ITEMS_ARG.description} Replaces the whole breakdown; [] or null clears it.` },
@@ -754,6 +758,7 @@ const updateEntry: Tool = {
       patch.category_id = pickCategory(d, text(a, 'category')!, t.kind).id
     }
     if (typeof a.note === 'string') patch.note = text(a, 'note', { max: 200 })
+    if (typeof a.details === 'string') patch.details = text(a, 'details', { max: 2000 })
     const history = flag(a, 'history_only')
     if (history != null) patch.affects_balance = !history
     // where, who and the breakdown
@@ -772,7 +777,7 @@ const updateEntry: Tool = {
     if (items) patch.items = items.length ? items : null
     const finalItems = patch.items !== undefined ? patch.items : t.items
     if (finalItems?.length && ('amount' in patch || 'items' in patch)) itemsFit(finalItems, patch.amount ?? t.amount)
-    if (!Object.keys(patch).length) throw new ToolError('Nothing to change: give at least one of amount, date, account, to_account, category, note, place, person, items or history_only.')
+    if (!Object.keys(patch).length) throw new ToolError('Nothing to change: give at least one of amount, date, account, to_account, category, note, details, place, person, items or history_only.')
     const saved = await db.update('transactions', t.id, patch)
     const n = names(d)
     if (added.length) return { before: entryView(t, n), after: entryView(saved, n), added, ...balancesAfter(d, t, saved, patch, n) }

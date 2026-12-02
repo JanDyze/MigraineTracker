@@ -57,6 +57,7 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
       ...(str(e.person, 60) && { person: str(e.person, 60) }),
       ...(items.length && { items }),
       ...(str(e.note, 500) && { note: str(e.note, 500) }),
+      ...(kind !== 'note' && str(e.details, 2000) && { details: str(e.details, 2000) }),
       ...(typeof e.occurred_on === 'string' && DATE.test(e.occurred_on) && { occurred_on: e.occurred_on }),
       ...(typeof e.remind_on === 'string' && DATE.test(e.remind_on) && { remind_on: e.remind_on }),
       ...(kind === 'bill_paid' && bills.has(e.bill_id as string) && { bill_id: e.bill_id as string }),

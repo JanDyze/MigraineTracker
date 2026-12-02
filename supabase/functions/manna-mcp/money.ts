@@ -49,6 +49,8 @@ export type Tx = {
   items?: TxItem[] | null
   /** false = history only: counted in totals, budgets and the tithe, but not in account balances */
   affects_balance?: boolean
+  /** a few lines of context kept with it (migration 20261203000200); the note stays its title */
+  details?: string | null
   /** place within its day once arranged (1 = top); null = never arranged */
   day_order?: number | null
 }
