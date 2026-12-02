@@ -6,7 +6,7 @@ import { type Ctx, TOOLS as EVERYDAY, ToolError } from './tools.ts'
 
 const TOOLS = [...EVERYDAY, ...MANAGE_TOOLS]
 
-export const SERVER = { name: 'manna', title: 'Manna', version: '0.2.0' }
+export const SERVER = { name: 'manna', title: 'Manna', version: '0.3.0' }
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
 
 export const INSTRUCTIONS = `These tools read and record one person's Manna: a money journal kept as a faithful steward (Philippine pesos).
