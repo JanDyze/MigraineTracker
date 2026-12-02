@@ -788,9 +788,10 @@ const deleteNote: Tool = {
 const updateSettings: Tool = {
   name: 'update_settings',
   title: 'Change settings',
-  description: 'Change the tithe percentage (0–100, default 10), the currency code, or whether first-run setup counts as done (false makes the app show KATY\'s setup again).',
+  description: 'Change the tithe: a percentage of income (0–100, default 10), or a set amount each month (tithe_fixed_amount; null or "" goes back to the percentage). Also the currency code, or whether first-run setup counts as done (false makes the app show KATY\'s setup again).',
   inputSchema: obj({
-    tithe_percent: N('Share of income set apart as tithe, 0 to 100.'),
+    tithe_percent: N('Share of income set apart as tithe, 0 to 100. Giving this alone also switches a fixed tithe back to a share.'),
+    tithe_fixed_amount: { type: ['number', 'null'], description: 'A set tithe in pesos each month instead of a share of income (0 or more). null or "" switches back to tithe_percent.' },
     currency: S('Currency code, like PHP.', { pattern: '^[A-Z]{3}$' }),
     setup_done: B('false to show the first-run setup again; true to skip it.'),
   }),
@@ -802,6 +803,17 @@ const updateSettings: Tool = {
       const p = Number(a.tithe_percent)
       if (!Number.isFinite(p) || p < 0 || p > 100) throw new ToolError('"tithe_percent" should be from 0 to 100.')
       patch.tithe_percent = round2(p)
+      // a percentage on its own means "a share of income" again
+      if (!has(a, 'tithe_fixed_amount') && d.settings.tithe_amount != null) patch.tithe_amount = null
+    }
+    if (has(a, 'tithe_fixed_amount')) {
+      if (clears(a, 'tithe_fixed_amount')) patch.tithe_amount = null
+      else {
+        const v = a.tithe_fixed_amount
+        const f = typeof v === 'string' ? Number(v.replace(/[,\s₱]/g, '')) : v
+        if (typeof f !== 'number' || !Number.isFinite(f) || f < 0 || f >= 1e9) throw new ToolError('"tithe_fixed_amount" should be pesos, 0 or more (or null to go back to a percentage).')
+        patch.tithe_amount = round2(f)
+      }
     }
     if (has(a, 'currency')) {
       const c = text(a, 'currency', { required: true })!.toUpperCase()
@@ -810,12 +822,13 @@ const updateSettings: Tool = {
     }
     const done = bool(a, 'setup_done')
     if (done != null) patch.onboarded_at = done ? (d.settings.onboarded_at ?? now()) : null
-    nothing(patch, 'tithe_percent, currency or setup_done')
+    nothing(patch, 'tithe_percent, tithe_fixed_amount, currency or setup_done')
     const saved = await db.saveSettings(patch)
-    return {
-      before: { tithe_percent: d.settings.tithe_percent, currency: d.settings.currency, setup_done: Boolean(d.settings.onboarded_at) },
-      after: { tithe_percent: saved.tithe_percent, currency: saved.currency, setup_done: Boolean(saved.onboarded_at) },
-    }
+    const view = (s: Data['settings']) => ({
+      tithe: s.tithe_amount != null ? `₱${s.tithe_amount} a month (fixed)` : `${s.tithe_percent}% of income`,
+      tithe_percent: s.tithe_percent, tithe_fixed_amount: s.tithe_amount ?? null, currency: s.currency, setup_done: Boolean(s.onboarded_at),
+    })
+    return { before: view(d.settings), after: view(saved) }
   },
 }
 

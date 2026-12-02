@@ -83,12 +83,12 @@ function db(uid: string): Db {
   return {
     async load() {
       const [settings, ...tables] = await Promise.all([
-        sb().from('settings').select('user_id, currency, tithe_percent, onboarded_at').eq('user_id', uid).maybeSingle(),
+        sb().from('settings').select('*').eq('user_id', uid).maybeSingle(),
         ...TABLES.map((t) => all(t, uid)),
       ])
       if (settings.error) throw new Error(settings.error.message)
       const data = {
-        settings: settings.data ? clean(settings.data as Settings) : { user_id: uid, currency: 'PHP', tithe_percent: 10, onboarded_at: null },
+        settings: settings.data ? clean(settings.data as Settings) : { user_id: uid, currency: 'PHP', tithe_percent: 10, tithe_amount: null, onboarded_at: null },
       } as Data
       TABLES.forEach((t, i) => ((data[t] as unknown[]) = tables[i] as unknown[]))
       return data
@@ -109,7 +109,7 @@ function db(uid: string): Db {
     },
     async saveSettings(patch) {
       const { data, error } = await sb().from('settings').upsert({ ...patch, user_id: uid } as never, { onConflict: 'user_id' })
-        .select('user_id, currency, tithe_percent, onboarded_at').single()
+        .select('*').single()
       if (error) throw new Error(error.message)
       return clean(data as Settings)
     },

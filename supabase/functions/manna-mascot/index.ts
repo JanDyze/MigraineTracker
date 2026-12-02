@@ -95,6 +95,7 @@ Deno.serve(async (req) => {
   const ctx: Context = {
     today: String(c.today ?? '').slice(0, 10),
     tithePercent: Number(c.tithePercent) || 0,
+    titheAmount: c.titheAmount != null && Number.isFinite(Number(c.titheAmount)) && Number(c.titheAmount) >= 0 ? Number(c.titheAmount) : null,
     accounts: capList(c.accounts, CAPS.accounts),
     categories: capList(c.categories, CAPS.categories),
     people: capList(c.people, CAPS.people),

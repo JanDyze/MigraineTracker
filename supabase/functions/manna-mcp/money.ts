@@ -7,7 +7,11 @@ export type TxKind = CategoryKind | 'transfer' | 'debt_out' | 'debt_in'
 export type Frequency = 'weekly' | 'monthly' | 'yearly'
 export type Direction = 'owed_to_me' | 'i_owe'
 
-export type Settings = { user_id: string; currency: string; tithe_percent: number; onboarded_at: string | null }
+export type Settings = {
+  user_id: string; currency: string; tithe_percent: number; onboarded_at: string | null
+  /** a set tithe each month in pesos; null (or missing on an older database) = tithe_percent of the month's income */
+  tithe_amount?: number | null
+}
 export type Account = {
   id: string; name: string; kind: AccountKind; opening_balance: number; sort: number; archived: boolean
   /** cards: the spending limit; null = not set */
@@ -74,7 +78,7 @@ export type Data = { settings: Settings } & { [T in TableName]: Tables[T][] }
 export const TABLES: TableName[] = ['accounts', 'categories', 'budgets', 'people', 'debts', 'goals', 'goal_entries', 'recurring', 'transactions', 'notes', 'balance_checks']
 
 // Postgres numeric arrives as a string; keep money as numbers everywhere.
-const MONEY = ['opening_balance', 'amount', 'principal', 'target', 'tithe_percent', 'recorded', 'actual', 'credit_limit'] as const
+const MONEY = ['opening_balance', 'amount', 'principal', 'target', 'tithe_percent', 'tithe_amount', 'recorded', 'actual', 'credit_limit'] as const
 export function clean<T>(row: T): T {
   const r = { ...(row as Record<string, unknown>) }
   for (const k of MONEY) if (k in r && r[k] != null) r[k] = Number(r[k])
@@ -253,13 +257,16 @@ export function frequencyLabel(r: Pick<Recurring, 'frequency' | 'every'>): strin
   return r.every === 1 ? `every ${unit}` : `every ${r.every} ${unit}s`
 }
 
-/** Tithe: a share of the month's income, against what was given in a "Tithe" category (or all giving if none). */
-export function tithe(txs: Tx[], categories: Category[], month: string, percent: number) {
+/** Tithe: a share of the month's income or a set amount each month (app/src/lib/money.ts tithe), against what was
+ * given in a "Tithe" category (or all giving if none). */
+export function tithe(txs: Tx[], categories: Category[], month: string, setting: Pick<Settings, 'tithe_percent' | 'tithe_amount'>) {
+  const percent = setting.tithe_percent
+  const fixed = setting.tithe_amount == null ? null : Number(setting.tithe_amount)
   const totals = monthTotals(txs, month)
   const titheCats = new Set(categories.filter((c) => c.kind === 'giving' && /tithe/i.test(c.name)).map((c) => c.id))
   const given = titheCats.size
     ? round2(txs.filter((t) => t.kind === 'giving' && monthOf(t.occurred_on) === month && t.category_id && titheCats.has(t.category_id)).reduce((s, t) => s + t.amount, 0))
     : totals.given
-  const due = round2((totals.income * percent) / 100)
-  return { percent, income: totals.income, due, given, left: Math.max(0, round2(due - given)), done: due > 0 && given >= due - 0.005, other_giving: round2(totals.given - given) }
+  const due = fixed != null ? round2(fixed) : round2((totals.income * percent) / 100)
+  return { ...(fixed != null ? { fixed_amount: fixed } : { percent }), income: totals.income, due, given, left: Math.max(0, round2(due - given)), done: due > 0 && given >= due - 0.005, other_giving: round2(totals.given - given) }
 }

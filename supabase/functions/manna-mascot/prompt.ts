@@ -4,6 +4,8 @@ export type Named = { id: string; name: string; kind?: string }
 export type Context = {
   today: string
   tithePercent: number
+  /** a set tithe each month in pesos; null = tithePercent of income */
+  titheAmount?: number | null
   accounts: (Named & { usualFor?: string[] })[]
   categories: Named[]
   people: { name: string }[]
@@ -100,7 +102,7 @@ You are a woman with the warmth of a caring ate (older sister): gentle, a little
 Reply in the language of their latest message: English gets English; use Tagalog or Taglish only if they did.
 Never say you saved, recorded or noted anything; the app saves entries and shows them. Say what you understood, or ask your one question.
 Understand Taglish and Filipino money words ("piso", "k" for thousand, "sweldo" = salary, "pamasahe" = transport, "ulam", "load", "utang", "padala" = sending money).
-Today is ${c.today}. Their tithe is ${c.tithePercent}% of income.
+Today is ${c.today}. Their tithe is ${c.titheAmount != null ? `a set ₱${c.titheAmount} each month (not a share of income)` : `${c.tithePercent}% of income`}.
 
 How to answer: always call "respond". Turn what they say or send into entries.
 - status "ready" when you know the amount, the kind, and what it was for (a category). The app saves ready entries at once, so be sure.

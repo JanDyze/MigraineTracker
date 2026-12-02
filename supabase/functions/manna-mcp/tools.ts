@@ -299,7 +299,7 @@ const overview: Tool = {
         given: totals.given,
         plan: monthPlan(d.budgets, totals, today, month),
       },
-      tithe: tithe(d.transactions, d.categories, month, d.settings.tithe_percent),
+      tithe: tithe(d.transactions, d.categories, month, d.settings),
       bills_due_within_7_days_or_late: bills.map((r) => billView(r, n, today)),
       loans: {
         owed_to_me: { total_left: sum(owedToMe), count: owedToMe.length },
@@ -319,7 +319,7 @@ const getSetup: Tool = {
   name: 'get_setup',
   title: 'Accounts, categories and people',
   description:
-    'The names to use when recording: accounts (with balances), spending/income/giving categories, the people in loans, the tithe percentage and the currency. Hidden accounts and categories are listed separately; they keep their history but are not offered for new entries.',
+    'The names to use when recording: accounts (with balances), spending/income/giving categories, the people in loans, the tithe (a percentage, or tithe_fixed_amount when it is a set amount each month) and the currency. Hidden accounts and categories are listed separately; they keep their history but are not offered for new entries.',
   inputSchema: obj({}),
   readOnly: true,
   async run(_a, { db, today }) {
@@ -331,6 +331,7 @@ const getSetup: Tool = {
       today,
       currency: d.settings.currency,
       tithe_percent: d.settings.tithe_percent,
+      ...(d.settings.tithe_amount != null && { tithe_fixed_amount: d.settings.tithe_amount, tithe_note: 'a set amount each month; tithe_percent is not used' }),
       accounts: accountsView(d),
       categories: {
         expense: cats('expense').map((c) => ({ ...c, monthly_budget: budget.get(c.id) ?? null })),
@@ -451,7 +452,7 @@ const spendingReport: Tool = {
       given: totals.given,
       last_month: { income: prev.income, spent: prev.spent, given: prev.given },
       plan: monthPlan(d.budgets, totals, today, month),
-      tithe: tithe(d.transactions, d.categories, month, d.settings.tithe_percent),
+      tithe: tithe(d.transactions, d.categories, month, d.settings),
       by_category: rows,
       ...(uncategorised > 0 && { spent_without_category: uncategorised }),
       income_by_category: d.categories
