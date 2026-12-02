@@ -318,6 +318,17 @@ export function itemsArg(a: Args, d: Data, kind: Tx['kind']): TxItem[] | null {
   })
 }
 
+/** A fee with an entry is its own expense: same account and day, a fees category (else Bills, else Other). As the app's lib/fees.ts. */
+export function feeRow(d: Data, main: Pick<Tx, 'kind' | 'account_id' | 'occurred_on' | 'note' | 'affects_balance'>, amount: number, categoryName?: string): Partial<Tx> {
+  const live = d.categories.filter((c) => c.kind === 'expense' && !c.archived)
+  const cat = live.find((c) => /\b(fees?|charges?)\b/i.test(c.name)) ?? live.find((c) => c.name === 'Bills') ?? live.find((c) => c.name === 'Other')
+  const what = main.note?.trim() || (main.kind === 'transfer' ? 'Transfer' : categoryName || 'Payment')
+  return {
+    kind: 'expense', amount, occurred_on: main.occurred_on, account_id: main.account_id, to_account_id: null, category_id: cat?.id ?? null,
+    debt_id: null, recurring_id: null, note: /\bfee$/i.test(what) ? what : `${what} fee`, ...(main.affects_balance === false && { affects_balance: false }),
+  }
+}
+
 export function itemsFit(items: TxItem[], amount: number) {
   const sum = round2(items.reduce((s, i) => s + i.amount, 0))
   if (sum > amount + 0.004) throw new ToolError(`The items add up to ${sum}, more than the entry's ${amount}. Fix an item or the amount.`)
@@ -640,7 +651,7 @@ const addEntry: Tool = {
   name: 'add_entry',
   title: 'Record an entry',
   description:
-    'Record money spent (expense), received (income), given to church or others (giving: tithes, offerings, missions, help), or moved between the person\'s own accounts (transfer). For loans use record_loan, for a bill use pay_bill. Account and category take a name or an id (see get_setup). Spending, income and giving can also name the place (store) and person, and break the total into items: these feed Activity → Insights. For past entries the balances already include, set history_only. Returns exactly what was saved.',
+    'Record money spent (expense), received (income), given to church or others (giving: tithes, offerings, missions, help), or moved between the person\'s own accounts (transfer). For loans use record_loan, for a bill use pay_bill. Account and category take a name or an id (see get_setup). Spending, income and giving can also name the place (store) and person, and break the total into items: these feed Activity → Insights. A fee charged with it (a Wise transfer fee, a service fee) goes in "fee" and is saved as its own expense from the same account. For past entries the balances already include, set history_only. Returns exactly what was saved.',
   inputSchema: obj({
     kind: S('What happened.', { enum: ['expense', 'income', 'giving', 'transfer'] }),
     amount: N('Pesos, more than zero.'),
@@ -652,6 +663,7 @@ const addEntry: Tool = {
     place: PLACE_ARG,
     person: PERSON_ARG,
     items: ITEMS_ARG,
+    fee: N('A fee charged with it, in pesos (e.g. the Wise or InstaPay fee on a transfer): saved as a separate expense from the same account on the same day.'),
     history_only: HISTORY_ONLY,
   }, ['kind', 'amount', 'account']),
   readOnly: false,
@@ -684,11 +696,14 @@ const addEntry: Tool = {
     const person = await partyFor(d, db, 'person', personRef, made)
     if (place) row.place_id = place.id
     if (person) row.person_id = person.id
+    const feeAmount = money(a, 'fee')
     const saved = await db.insert('transactions', row)
-    const after = balances(d.accounts, [...d.transactions, saved])
+    const fee = feeAmount ? await db.insert('transactions', feeRow(d, saved, feeAmount, cat?.name)) : null
+    const after = balances(d.accounts, [...d.transactions, saved, ...(fee ? [fee] : [])])
     const balance = { [account.name]: after.get(account.id), ...(to && { [to.name]: after.get(to.id) }) }
     return {
       recorded: entryView(saved, names(d)),
+      ...(fee && { fee: entryView(fee, names(d)) }),
       ...((place?.added || person?.added) && { added: [place?.added && `place "${place.name}"`, person?.added && `person "${person.name}"`].filter(Boolean) }),
       ...(saved.affects_balance === false ? { history_only: 'counted in totals; balances unchanged', balance_now: balance } : { balance_after: balance }),
     }
