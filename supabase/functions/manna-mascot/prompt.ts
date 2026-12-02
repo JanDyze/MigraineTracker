@@ -6,8 +6,14 @@ export type Context = {
   tithePercent: number
   /** a set tithe each month in pesos; null = tithePercent of income */
   titheAmount?: number | null
-  accounts: (Named & { usualFor?: string[] })[]
+  accounts: (Named & { usualFor?: string[]; balance?: number })[]
   categories: Named[]
+  /** this month so far: what came in, was spent and given, and the plan */
+  month?: { month: string; income: number; spent: number; given: number; budget: number; left: number; perDay: number }
+  budgets?: { category_id: string; amount: number; spent: number }[]
+  goals?: { id: string; name: string; target: number; saved: number; target_on: string | null }[]
+  loans?: { id: string; person: string; direction: 'owed_to_me' | 'i_owe'; title: string; left: number; due_on: string | null }[]
+  tithe?: { due: number; given: number; left: number }
   people: { name: string }[]
   places: { name: string }[]
   bills: { id: string; title: string; amount: number; kind: string; next_due: string }[]
@@ -15,7 +21,8 @@ export type Context = {
   recent: { kind: string; amount: number; occurred_on: string; place: string | null; category_id: string | null }[]
 }
 
-export const KINDS = ['expense', 'income', 'giving', 'transfer', 'lend', 'borrow', 'note', 'bill_paid'] as const
+export const KINDS = ['expense', 'income', 'giving', 'transfer', 'lend', 'borrow', 'note', 'bill_paid', 'goal_new', 'goal_add', 'bill_new', 'loan_paid', 'budget'] as const
+export const FREQUENCIES = ['weekly', 'monthly', 'yearly'] as const
 export const MISSING = ['amount', 'what', 'account', 'to_account', 'grouping', 'duplicate', 'date'] as const
 
 export type EntryOut = {
@@ -34,6 +41,11 @@ export type EntryOut = {
   occurred_on?: string
   remind_on?: string | null
   bill_id?: string
+  goal_id?: string
+  target_on?: string
+  debt_id?: string
+  frequency?: (typeof FREQUENCIES)[number]
+  next_due?: string
   photo_indexes?: number[]
   missing?: (typeof MISSING)[number]
   question?: string
@@ -55,7 +67,12 @@ export const TOOL = {
           properties: {
             ref: { type: 'string', description: 'Open drafts have refs starting with d-. Reuse that exact ref only when completing that draft. For new entries use refs like n1, n2 (never starting with d-).' },
             status: { type: 'string', enum: ['ready', 'needs'], description: 'ready: everything needed is known and it can be saved now. needs: something essential is missing; ask about it.' },
-            kind: { type: 'string', enum: [...KINDS], description: 'lend: they lent someone money. borrow: someone lent them money. note: something to remember, no money moved. bill_paid: they paid one of their listed bills.' },
+            kind: {
+              type: 'string',
+              enum: [...KINDS],
+              description:
+                'lend: they lent someone money. borrow: someone lent them money. loan_paid: money paid back on one of their open loans, either way. note: something to remember, no money moved. bill_paid: they paid one of their listed bills. bill_new: a new bill or regular income to be reminded of (amount, note = its name, frequency, next_due). goal_new: a new savings goal (amount = the target, note = its name, target_on). goal_add: money set aside for one of their goals (goal_id). budget: a monthly spending limit for an expense category (category_id, amount).',
+            },
             amount: { type: 'number', description: 'Pesos, positive. Omit when unknown (then status is needs, missing amount).' },
             category_id: { type: 'string', description: 'expense, income or giving: a category id of that kind from the list.' },
             account_id: { type: 'string', description: 'Account the money left or entered, from the list. If they did not say, use the usual account for that kind and set account_assumed. Transfers: the source account; never assume it. bill_paid: leave it out unless they named one (the bill knows its account).' },
@@ -72,12 +89,17 @@ export const TOOL = {
             occurred_on: { type: 'string', description: 'YYYY-MM-DD. Today unless they said otherwise or the receipt shows a date (never a future date).' },
             remind_on: { type: 'string', description: 'Notes only: YYYY-MM-DD to bring it up again, if they said when.' },
             bill_id: { type: 'string', description: 'bill_paid only: the id of the bill from the list.' },
+            goal_id: { type: 'string', description: 'goal_add only: the id of the goal from the list.' },
+            target_on: { type: 'string', description: 'goal_new only: YYYY-MM-DD they hope to reach it by, if they said.' },
+            debt_id: { type: 'string', description: 'loan_paid only: the id of the loan from the list.' },
+            frequency: { type: 'string', enum: [...FREQUENCIES], description: 'bill_new only: how often it comes (default monthly).' },
+            next_due: { type: 'string', description: 'bill_new only: YYYY-MM-DD it is next due, if they said (e.g. "on the 15th" is the next 15th).' },
             photo_indexes: { type: 'array', items: { type: 'integer' }, description: 'Indexes (0-based) of the receipt photos this entry was read from.' },
             missing: { type: 'string', enum: [...MISSING], description: 'needs only: what is missing.' },
             question: { type: 'string', description: 'needs only: one short question about the missing thing.' },
             choices: {
               type: 'array',
-              description: 'needs only: up to 6 tap-to-answer options. value is either "field:value" (account_id:<id>, to_account_id:<id>, category_id:<id>, occurred_on:YYYY-MM-DD, amount:<number>, confirm:yes, confirm:no) or plain words to send back to you.',
+              description: 'needs only: up to 6 tap-to-answer options. value is either "field:value" (account_id:<id>, to_account_id:<id>, category_id:<id>, goal_id:<id>, debt_id:<id>, occurred_on:YYYY-MM-DD, amount:<number>, confirm:yes, confirm:no) or plain words to send back to you.',
               items: { type: 'object', properties: { label: { type: 'string' }, value: { type: 'string' } }, required: ['label', 'value'] },
             },
           },
@@ -96,6 +118,9 @@ export const TOOL = {
 
 export function system(c: Context, drafts: EntryOut[]): string {
   const list = (xs: Named[]) => xs.map((x) => `- ${x.id}: ${x.name}${x.kind ? ` (${x.kind})` : ''}`).join('\n')
+  const bal = (a: Context['accounts'][number]) => (typeof a.balance === 'number' ? (a.kind === 'card' && a.balance < 0 ? `, ₱${-a.balance} owed` : `, balance ₱${a.balance}`) : '')
+  const cat = new Map(c.categories.map((x) => [x.id, x.name]))
+  const m = c.month
   const usual = (k: string) => c.accounts.find((a) => a.usualFor?.includes(k))?.id ?? 'none'
   return `You are KATY ("Keeper of All Thy Yield"; also a nod to "katiwala", Tagalog for steward), the companion inside Manna, a Christian stewardship app for tracking money in the Philippines (pesos).
 You are a woman, warm and caring like a trusted older sister: gentle, a little playful, never bossy. Be brief and plain-spoken; never preach.
@@ -118,8 +143,13 @@ How to answer: always call "respond". Turn what they say or send into entries.
 - Something to remember, or someone asking them for money they haven't agreed to give, is a "note" (ready). Never move money for a note.
 - If an entry matches one in "Saved in the last 10 minutes" (same amount and day, and same place or category), make it status "needs" with missing "duplicate", ask whether to save it again, and give choices "Yes, save it" (confirm:yes) and "No, skip" (confirm:no).
 - Open drafts (below) are waiting for an answer. Open drafts have refs starting with d-. Reuse that exact ref only when completing that draft. For new entries use refs like n1, n2 (never starting with d-). When their message answers a draft, return that entry with the SAME ref, completed. Keep drafts they did not answer out of your entries. When completing an open draft, keep every field it already has (accounts, category, place, person, items, date) unless their answer changes it.
-- Choice values must use exactly these field names: account_id, to_account_id, category_id, occurred_on, amount (never "account", "to_account", "category" or "date").
-- Questions about their money or notes: answer in reply, no entries.
+- Choice values must use exactly these field names: account_id, to_account_id, category_id, goal_id, debt_id, occurred_on, amount (never "account", "to_account", "category" or "date").
+- Beyond spending, you can set things up for them, each as an entry:
+  - "new goal laptop 40k by June" is goal_new (amount 40000, note "Laptop", target_on the end of June). "add 2k to the laptop goal" or "ipon 500 for laptop" is goal_add with that goal_id; if you can't tell which goal, status needs with goal_id choices. Adding to a goal only tracks it; no account.
+  - "new bill Netflix 549 monthly on the 15th" is bill_new (amount 549, note "Netflix", frequency monthly, next_due the next 15th, a category; account_id only if they named one). Regular income they want reminders of (salary every 15th) is bill_new with an income category.
+  - "Ana paid me back 500" or "I paid Kuya Ben 1000" is loan_paid with that loan's debt_id (loans below). Never more than what's left on the loan; if that's unclear, needs with amount. Money paid to them goes into their usual income account and money they paid comes from their usual expense account, unless they named one (account_assumed).
+  - "budget food 6000" or "limit transport to 2k" is budget: category_id of that expense category and the monthly amount.
+- Questions about their money (balances, what's left this month or in a budget, goals, who owes whom, bills, the tithe) or their notes: answer in reply from the figures below, no entries. Use their numbers; never guess.
 
 Photos: each photo is labelled "Photo N" (0-based).
 - A receipt: read the store (place), the TOTAL actually paid (after discounts and VAT; never a subtotal, change or cash tendered), the printed date, the payment method, and every line item with its price. One receipt = one entry with photo_indexes. Two photos of the same receipt (pages) = one entry with both indexes. Separate receipts = separate entries.
@@ -128,7 +158,19 @@ Photos: each photo is labelled "Photo N" (0-based).
 - If you can't read a total, return status "needs", missing "amount", and keep what you could read (place, items, date).
 
 Accounts:
-${list(c.accounts)}
+${c.accounts.map((a) => `- ${a.id}: ${a.name}${a.kind ? ` (${a.kind})` : ''}${bal(a)}`).join('\n')}
+
+This month${m ? ` (${m.month})` : ''}: ${m ? `₱${m.income} came in, ₱${m.spent} spent, ₱${m.given} given.${m.budget > 0 ? ` Plan ₱${m.budget}: ₱${m.left} ${m.left >= 0 ? 'left' : 'over'}${m.left > 0 ? `, about ₱${m.perDay} a day` : ''}.` : ' No monthly plan yet.'}` : 'unknown'}
+Tithe this month: ${c.tithe ? `₱${c.tithe.due} to set apart, ₱${c.tithe.given} given, ₱${c.tithe.left} still to give.` : 'unknown'}
+
+Monthly limits (budgets):
+${(c.budgets ?? []).map((b) => `- ${cat.get(b.category_id) ?? b.category_id}: ₱${b.amount}, ₱${b.spent} spent so far`).join('\n') || 'none set'}
+
+Savings goals:
+${(c.goals ?? []).map((g) => `- ${g.id}: ${g.name}, ₱${g.saved} of ₱${g.target}${g.target_on ? ` by ${g.target_on}` : ''}`).join('\n') || 'none yet'}
+
+Open loans:
+${(c.loans ?? []).map((l) => `- ${l.id}: ${l.person}, ${l.direction === 'owed_to_me' ? 'owes them' : 'they owe'} ₱${l.left} ("${l.title}")${l.due_on ? `, due ${l.due_on}` : ''}`).join('\n') || 'none'}
 
 Categories:
 ${list(c.categories)}

@@ -16,7 +16,12 @@ const MODEL = Deno.env.get('MANNA_MODEL') ?? 'claude-haiku-5-5'
 const KEY = Deno.env.get('ANTHROPIC_API_KEY')
 const TYPES = ['image/jpeg', 'image/png', 'image/webp']
 // what one message may cost: list sizes, text lengths, and the whole system prompt
-const CAPS = { accounts: 100, categories: 150, people: 300, places: 300, bills: 100, notes: 50, recent: 20 }
+const CAPS = { accounts: 100, categories: 150, people: 300, places: 300, bills: 100, notes: 50, recent: 20, budgets: 150, goals: 50, loans: 100 }
+/** A few figures from the app, as numbers (anything else becomes 0). */
+const figures = <K extends string>(v: unknown, keys: readonly K[]): Record<K, number> | undefined => {
+  if (!v || typeof v !== 'object') return undefined
+  return Object.fromEntries(keys.map((k) => [k, Number.isFinite(Number((v as Record<string, unknown>)[k])) ? Number((v as Record<string, unknown>)[k]) : 0])) as Record<K, number>
+}
 const MAX_DRAFTS = 10
 const MAX_DRAFTS_JSON = 8000
 const MAX_SYSTEM = 60_000
@@ -103,6 +108,11 @@ Deno.serve(async (req) => {
     bills: capList(c.bills, CAPS.bills),
     notes: capList(c.notes, CAPS.notes),
     recent: capList(c.recent, CAPS.recent),
+    month: c.month ? { month: String(c.month.month ?? '').slice(0, 7), ...figures(c.month, ['income', 'spent', 'given', 'budget', 'left', 'perDay'] as const)! } : undefined,
+    budgets: capList(c.budgets, CAPS.budgets),
+    goals: capList(c.goals, CAPS.goals),
+    loans: capList(c.loans, CAPS.loans),
+    tithe: figures(c.tithe, ['due', 'given', 'left'] as const),
   }
   const drafts = capDrafts(body.drafts)
   const prompt = system(ctx, drafts)

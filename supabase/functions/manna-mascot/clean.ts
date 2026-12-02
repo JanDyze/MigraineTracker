@@ -1,6 +1,6 @@
 // Claude's tool call is checked before it reaches the app: ids must be the person's own, amounts positive,
 // dates real, and everything bounded. Anything doubtful is dropped (the app then asks for it).
-import { KINDS, MISSING, type Context, type EntryOut, type PhotoUse } from './prompt.ts'
+import { FREQUENCIES, KINDS, MISSING, type Context, type EntryOut, type PhotoUse } from './prompt.ts'
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const str = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined)
@@ -22,16 +22,23 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
   const acc = new Set(c.accounts.map((a) => a.id))
   const cat = new Map(c.categories.map((x) => [x.id, x.kind]))
   const bills = new Set(c.bills.map((b) => b.id))
+  const goals = new Set((c.goals ?? []).map((g) => g.id))
+  const loans = new Set((c.loans ?? []).map((l) => l.id))
   const out: EntryOut[] = []
   for (const e of (Array.isArray(raw) ? raw : []).slice(0, 20) as Record<string, unknown>[]) {
     const kind = e.kind as EntryOut['kind']
     if (!KINDS.includes(kind)) continue
     const catKind = kind === 'income' || kind === 'giving' ? kind : 'expense'
-    const okCat = (id: unknown) => typeof id === 'string' && cat.get(id) === catKind
+    // a bill can be income too; a budget is for spending
+    const okCat = (id: unknown) => typeof id === 'string' && (kind === 'bill_new' ? cat.has(id) : cat.get(id) === catKind)
     // a chip that names an id must name one of theirs
     const okChoice = (v: string) => {
-      const m = v.match(/^(account_id|to_account_id|category_id):(.*)$/s)
-      return !m || (m[1] === 'category_id' ? cat.has(m[2]) : acc.has(m[2]))
+      const m = v.match(/^(account_id|to_account_id|category_id|goal_id|debt_id):(.*)$/s)
+      if (!m) return true
+      if (m[1] === 'category_id') return cat.has(m[2])
+      if (m[1] === 'goal_id') return goals.has(m[2])
+      if (m[1] === 'debt_id') return loans.has(m[2])
+      return acc.has(m[2])
     }
     const items = (Array.isArray(e.items) ? e.items : [])
       .slice(0, 40)
@@ -53,6 +60,11 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
       ...(typeof e.occurred_on === 'string' && DATE.test(e.occurred_on) && { occurred_on: e.occurred_on }),
       ...(typeof e.remind_on === 'string' && DATE.test(e.remind_on) && { remind_on: e.remind_on }),
       ...(kind === 'bill_paid' && bills.has(e.bill_id as string) && { bill_id: e.bill_id as string }),
+      ...(kind === 'goal_add' && goals.has(e.goal_id as string) && { goal_id: e.goal_id as string }),
+      ...(kind === 'goal_new' && typeof e.target_on === 'string' && DATE.test(e.target_on) && { target_on: e.target_on }),
+      ...(kind === 'loan_paid' && loans.has(e.debt_id as string) && { debt_id: e.debt_id as string }),
+      ...(kind === 'bill_new' && FREQUENCIES.includes(e.frequency as (typeof FREQUENCIES)[number]) && { frequency: e.frequency as (typeof FREQUENCIES)[number] }),
+      ...(kind === 'bill_new' && typeof e.next_due === 'string' && DATE.test(e.next_due) && { next_due: e.next_due }),
       ...(Array.isArray(e.photo_indexes) && {
         photo_indexes: (e.photo_indexes as unknown[]).filter((i): i is number => Number.isInteger(i) && (i as number) >= 0 && (i as number) < photoCount),
       }),
