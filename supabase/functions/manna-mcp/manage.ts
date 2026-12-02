@@ -536,7 +536,7 @@ const deleteBill: Tool = {
 const addPerson: Tool = {
   name: 'add_person',
   title: 'Add a person',
-  description: 'Add someone to the people list used for loans (record_loan also adds new people by itself).',
+  description: 'Add someone to the people list, used on entries (who it was spent on, sent to or received from) and for loans. add_entry, update_entry, tag_entries and record_loan also add new people by themselves.',
   inputSchema: obj({ name: S('Their name.', { maxLength: 60 }), note: S('Optional note.', { maxLength: 200 }) }, ['name']),
   readOnly: false,
   async run(a, { db }) {
@@ -571,7 +571,7 @@ const updatePerson: Tool = {
 const deletePerson: Tool = {
   name: 'delete_person',
   title: 'Delete a person',
-  description: 'Permanently remove a person. Only possible once they have no loans; delete those first with delete_loan. Confirm with the person first.',
+  description: 'Permanently remove a person. Only possible once they have no loans; delete those first with delete_loan. Entries that name them keep everything else and just lose the name. Confirm with the person first.',
   inputSchema: obj({ person: S('Their id or exact name.') }, ['person']),
   readOnly: false,
   destructive: true,
@@ -581,7 +581,90 @@ const deletePerson: Tool = {
     const loans = d.debts.filter((x) => x.person_id === p.id)
     if (loans.length) throw new ToolError(`${p.name} still has ${loans.length} loan${loans.length === 1 ? '' : 's'} (${loans.map((x) => x.title).join(', ')}). Delete those with delete_loan first.`)
     await db.remove('people', p.id)
-    return { deleted: p.name }
+    const named = d.transactions.filter((t) => t.person_id === p.id).length
+    return { deleted: p.name, ...(named && { entries_unnamed: named }) }
+  },
+}
+
+// ---------------------------------------------------------------- places (stores and establishments)
+
+function pickPlace(d: Data, ref: string | null) {
+  return pickById(d.places ?? [], ref, 'place', (p) => p.name, 'get_setup (places) or list_places')
+}
+
+const listPlaces: Tool = {
+  name: 'list_places',
+  title: 'Places',
+  description: 'Every place (store or establishment) they have named on an entry, with how many entries, how much went out (spending and giving) and came in there, and when last. Most used first.',
+  inputSchema: obj({ search: S('Part of a name.') }),
+  readOnly: true,
+  async run(a, { db }) {
+    const d = await db.load()
+    const words = text(a, 'search')
+    return {
+      places: (d.places ?? [])
+        .filter((p) => !words || lower(p.name).includes(lower(words)))
+        .map((p) => {
+          const mine = d.transactions.filter((t) => t.place_id === p.id)
+          const sum = (ks: string[]) => round2(mine.filter((t) => ks.includes(t.kind)).reduce((s, t) => s + t.amount, 0))
+          return {
+            id: p.id, name: p.name, note: p.note, entries: mine.length, out: sum(['expense', 'giving']), in: sum(['income']),
+            last: mine.reduce((m, t) => (t.occurred_on > m ? t.occurred_on : m), '') || null,
+          }
+        })
+        .sort((x, y) => y.entries - x.entries || x.name.localeCompare(y.name)),
+    }
+  },
+}
+
+const addPlace: Tool = {
+  name: 'add_place',
+  title: 'Add a place',
+  description: 'Add a store or establishment to their places. add_entry, update_entry and tag_entries also add new places by themselves.',
+  inputSchema: obj({ name: S('Its name, like "SM Supermarket".', { maxLength: 80 }), note: S('Optional note.', { maxLength: 200 }) }, ['name']),
+  readOnly: false,
+  async run(a, { db }) {
+    const d = await db.load()
+    const name = text(a, 'name', { required: true, max: 80 })!
+    uniqueName(d.places ?? [], name, null, 'a place')
+    const saved = await db.insert('places', { name, note: text(a, 'note', { max: 200 }) })
+    return { added: { id: saved.id, name: saved.name, note: saved.note } }
+  },
+}
+
+const updatePlace: Tool = {
+  name: 'update_place',
+  title: 'Change a place',
+  description: 'Rename a place or change its note. Every entry there follows the new name.',
+  inputSchema: obj({ place: S('Its id or exact name.'), name: S('New name.', { maxLength: 80 }), note: S('New note; empty string clears it.', { maxLength: 200 }) }, ['place']),
+  readOnly: false,
+  async run(a, { db }) {
+    const d = await db.load()
+    const p = pickPlace(d, text(a, 'place'))
+    const patch: Partial<Data['places'][number]> = {}
+    const name = text(a, 'name', { max: 80 })
+    if (name) (uniqueName(d.places ?? [], name, p.id, 'a place'), (patch.name = name))
+    if (clears(a, 'note')) patch.note = null
+    else if (has(a, 'note')) patch.note = text(a, 'note', { max: 200 })
+    nothing(patch, 'name or note')
+    const saved = await db.update('places', p.id, patch)
+    return { before: { name: p.name, note: p.note }, after: { name: saved.name, note: saved.note } }
+  },
+}
+
+const deletePlace: Tool = {
+  name: 'delete_place',
+  title: 'Delete a place',
+  description: 'Permanently remove a place. Entries there keep everything else and just lose the place. To merge two spellings, tag_entries the entries with the right one first, then delete the other. Confirm with the person first.',
+  inputSchema: obj({ place: S('Its id or exact name.') }, ['place']),
+  readOnly: false,
+  destructive: true,
+  async run(a, { db }) {
+    const d = await db.load()
+    const p = pickPlace(d, text(a, 'place'))
+    await db.remove('places', p.id)
+    const named = d.transactions.filter((t) => t.place_id === p.id).length
+    return { deleted: p.name, ...(named && { entries_unplaced: named }) }
   },
 }
 
@@ -978,6 +1061,7 @@ export const MANAGE_TOOLS: Tool[] = [
   listCategories, addCategory, updateCategory, deleteCategory, setBudget,
   addBill, updateBill, deleteBill,
   addPerson, updatePerson, deletePerson, updateLoan, deleteLoan,
+  listPlaces, addPlace, updatePlace, deletePlace,
   addGoal, updateGoal, deleteGoal, listGoalEntries, updateGoalEntry, deleteGoalEntry,
   deleteNote, updateSettings,
   listChecks, recordCheck, deleteCheck,

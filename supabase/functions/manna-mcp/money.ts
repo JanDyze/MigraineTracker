@@ -19,7 +19,11 @@ export type Account = {
 }
 export type Category = { id: string; name: string; kind: CategoryKind; icon: string; sort: number; archived: boolean }
 export type Budget = { id: string; category_id: string; amount: number }
-export type Person = { id: string; name: string; note: string | null }
+export type Person = { id: string; name: string; note: string | null; photo_path?: string | null; picture?: string | null }
+/** A store or establishment the money went to or came from (migration 20261130000000). */
+export type Place = { id: string; name: string; note: string | null; photo_path?: string | null; picture?: string | null }
+/** One line of a broken-down total; items add up to at most the entry's amount. */
+export type TxItem = { name: string; amount: number; category_id: string | null; picture?: string | null }
 export type Debt = {
   id: string; person_id: string; direction: Direction; title: string; principal: number
   started_on: string; due_on: string | null; note: string | null; closed_at: string | null
@@ -42,7 +46,7 @@ export type Tx = {
   receipt_path?: string | null; created_at?: string
   /** who and where (migration 20261130000000), and the total broken down into items */
   person_id?: string | null; place_id?: string | null
-  items?: { name: string; amount: number; category_id: string | null }[] | null
+  items?: TxItem[] | null
   /** false = history only: counted in totals, budgets and the tithe, but not in account balances */
   affects_balance?: boolean
   /** place within its day once arranged (1 = top); null = never arranged */
@@ -70,18 +74,19 @@ export type BalanceCheck = {
 }
 
 export type Tables = {
-  accounts: Account; categories: Category; budgets: Budget; people: Person; debts: Debt; goals: Goal
+  accounts: Account; categories: Category; budgets: Budget; people: Person; places: Place; debts: Debt; goals: Goal
   goal_entries: GoalEntry; recurring: Recurring; transactions: Tx; notes: Note; balance_checks: BalanceCheck
 }
 export type TableName = keyof Tables
 export type Data = { settings: Settings } & { [T in TableName]: Tables[T][] }
-export const TABLES: TableName[] = ['accounts', 'categories', 'budgets', 'people', 'debts', 'goals', 'goal_entries', 'recurring', 'transactions', 'notes', 'balance_checks']
+export const TABLES: TableName[] = ['accounts', 'categories', 'budgets', 'people', 'places', 'debts', 'goals', 'goal_entries', 'recurring', 'transactions', 'notes', 'balance_checks']
 
 // Postgres numeric arrives as a string; keep money as numbers everywhere.
 const MONEY = ['opening_balance', 'amount', 'principal', 'target', 'tithe_percent', 'tithe_amount', 'recorded', 'actual', 'credit_limit'] as const
 export function clean<T>(row: T): T {
   const r = { ...(row as Record<string, unknown>) }
   for (const k of MONEY) if (k in r && r[k] != null) r[k] = Number(r[k])
+  if (Array.isArray(r.items)) r.items = (r.items as { amount: unknown }[]).map((i) => ({ ...i, amount: Number(i.amount) }))
   return r as T
 }
 

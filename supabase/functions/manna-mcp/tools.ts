@@ -2,7 +2,7 @@
 // one person's rows (the connector key decides whose), through the small Db interface, so the same code runs against
 // Supabase in the Edge Function and against in-memory rows in the tests.
 import {
-  type Account, type Category, type CategoryKind, type Data, type Debt, type Note, type Settings, type TableName, type Tables, type Tx,
+  type Account, type Category, type CategoryKind, type Data, type Debt, type Note, type Settings, type TableName, type Tables, type Tx, type TxItem,
   addDays, balances, cardStatus, debtLeft, debtPaid, daysBetween, dueLabel, endOfMonth, frequencyLabel, goalSaved, isDate, monthOf, monthPlan,
   moneyPicture, monthTotals, nextDue, round2, shiftMonth, tithe, withinDay,
 } from './money.ts'
@@ -144,9 +144,10 @@ export function names(d: Data) {
   const account = new Map(d.accounts.map((a) => [a.id, a.name]))
   const category = new Map(d.categories.map((c) => [c.id, c.name]))
   const person = new Map(d.people.map((p) => [p.id, p.name]))
+  const place = new Map((d.places ?? []).map((p) => [p.id, p.name]))
   const debt = new Map(d.debts.map((x) => [x.id, x]))
   const bill = new Map(d.recurring.map((r) => [r.id, r.title]))
-  return { account, category, person, debt, bill }
+  return { account, category, person, place, debt, bill }
 }
 type Names = ReturnType<typeof names>
 
@@ -167,6 +168,12 @@ export function entryView(t: Tx, n: Names) {
     ...(t.category_id && { category: n.category.get(t.category_id) ?? null }),
     ...(loan && { loan: { id: loan.id, title: loan.title, person: n.person.get(loan.person_id) ?? null } }),
     ...(t.recurring_id && { bill: n.bill.get(t.recurring_id) ?? null }),
+    // where and who (Activity → Insights ranks these), and the breakdown into items
+    ...(t.place_id && { place: n.place.get(t.place_id) ?? null }),
+    ...(t.person_id && { person: n.person.get(t.person_id) ?? null }),
+    ...(t.items?.length && {
+      items: t.items.map((i) => ({ name: i.name, amount: i.amount, ...(i.category_id && { category: n.category.get(i.category_id) ?? null }) })),
+    }),
     note: t.note,
     ...(t.affects_balance === false && { history_only: true }),
     ...(t.receipt_path && { has_receipt_photo: true }),
@@ -260,6 +267,62 @@ export const accountsView = (d: Data) => {
     })
 }
 
+// ---------------------------------------------------------------- places, people and items on entries
+
+/** Entries that can name a place and a person and be broken down into items (as in the app's form). */
+export const HAS_PARTIES: readonly Tx['kind'][] = ['expense', 'income', 'giving']
+
+export const PLACE_ARG = S('Where it was spent or came from: a store or establishment, like "SM Supermarket" or "Jollibee". A known place by name or id; a new name is added to their places.', { maxLength: 80 })
+export const PERSON_ARG = S('Who it was spent on, sent to, given to or received from. A known person by name or id; a new name is added to their people.', { maxLength: 60 })
+export const ITEMS_ARG = {
+  type: 'array',
+  maxItems: 40,
+  description: 'The total broken down into items, like [{"name": "Graham nests x13", "amount": 390}]. They add up to at most the amount; the rest counts under the entry\'s category. An item\'s category (same kind as the entry) is only needed when it differs from the entry\'s.',
+  items: obj({ name: S('What it was.', { maxLength: 80 }), amount: N('Pesos, more than zero.'), category: S('Optional: a category of the same kind, when different from the entry\'s.') }, ['name', 'amount']),
+}
+
+/**
+ * The place or person named in an argument: an existing one (by id, or by name with case and spaces ignored), or one
+ * added now. Returns null for no name. `made` remembers what this call added, so one name is added only once.
+ */
+export async function partyFor(d: Data, db: Db, kind: 'place' | 'person', ref: string | null, made: Map<string, string>): Promise<{ id: string; name: string; added: boolean } | null> {
+  if (!ref) return null
+  const rows = (kind === 'place' ? d.places : d.people) ?? []
+  const hit = rows.find((r) => r.id === ref) ?? rows.find((r) => lower(r.name) === lower(ref))
+  if (hit) return { id: hit.id, name: hit.name, added: false }
+  const name = ref.trim().slice(0, kind === 'place' ? 80 : 60)
+  const key = `${kind}:${lower(name)}`
+  const before = made.get(key)
+  if (before) return { id: before, name, added: false }
+  const saved = await db.insert(kind === 'place' ? 'places' : 'people', { name, note: null })
+  made.set(key, saved.id)
+  rows.push(saved as never)
+  return { id: saved.id, name: saved.name, added: true }
+}
+
+/** Items from an argument, checked: names, positive amounts, categories of the entry's kind. null = not given. */
+export function itemsArg(a: Args, d: Data, kind: Tx['kind']): TxItem[] | null {
+  const v = a.items
+  if (v === undefined) return null
+  if (v === null) return []
+  if (!Array.isArray(v)) throw new ToolError('"items" should be a list like [{"name": "Rice", "amount": 250}].')
+  if (v.length > 40) throw new ToolError('At most 40 items.')
+  return v.map((raw, i) => {
+    if (!raw || typeof raw !== 'object') throw new ToolError(`Item ${i + 1} should be {"name", "amount"}.`)
+    const it = raw as Args
+    const name = text(it, 'name', { required: true, max: 80 })!
+    const amount = money(it, 'amount', { required: true })!
+    const ref = text(it, 'category')
+    const category_id = ref ? pickCategory(d, ref, kind as CategoryKind).id : null
+    return { name, amount, category_id }
+  })
+}
+
+export function itemsFit(items: TxItem[], amount: number) {
+  const sum = round2(items.reduce((s, i) => s + i.amount, 0))
+  if (sum > amount + 0.004) throw new ToolError(`The items add up to ${sum}, more than the entry's ${amount}. Fix an item or the amount.`)
+}
+
 // ---------------------------------------------------------------- read tools
 
 const overview: Tool = {
@@ -319,7 +382,7 @@ const getSetup: Tool = {
   name: 'get_setup',
   title: 'Accounts, categories and people',
   description:
-    'The names to use when recording: accounts (with balances), spending/income/giving categories, the people in loans, the tithe (a percentage, or tithe_fixed_amount when it is a set amount each month) and the currency. Hidden accounts and categories are listed separately; they keep their history but are not offered for new entries.',
+    'The names to use when recording: accounts (with balances), spending/income/giving categories, the people (on entries and loans) and places (stores) they use, the tithe (a percentage, or tithe_fixed_amount when it is a set amount each month) and the currency. Hidden accounts and categories are listed separately; they keep their history but are not offered for new entries.',
   inputSchema: obj({}),
   readOnly: true,
   async run(_a, { db, today }) {
@@ -339,6 +402,7 @@ const getSetup: Tool = {
         giving: cats('giving'),
       },
       people: d.people.map((p) => ({ id: p.id, name: p.name })),
+      places: (d.places ?? []).map((p) => ({ id: p.id, name: p.name })),
       hidden: {
         accounts: d.accounts.filter((a) => a.archived).map((a) => ({ id: a.id, name: a.name, balance: bal.get(a.id) ?? 0 })),
         categories: d.categories.filter((c) => c.archived).map((c) => ({ id: c.id, name: c.name, kind: c.kind })),
@@ -351,15 +415,18 @@ const listEntries: Tool = {
   name: 'list_entries',
   title: 'Find entries',
   description:
-    'Entries (every movement of money), newest day first and, within a day, in the order the app shows them (arrange_day changes it), with totals for everything that matched. With no dates it covers the current month. Filter by kind, account, category, person (for loans) or words in the note. Capped by "limit"; if "truncated" comes back true, narrow the filters before treating the list as complete (the totals always cover every match).',
+    'Entries (every movement of money), newest day first and, within a day, in the order the app shows them (arrange_day changes it), with totals for everything that matched. Each shows its place, person and items when it has them. With no dates it covers the current month. Filter by kind, account, category, place, person (on the entry or its loan), item, words, or "untagged" to find entries with no place or person yet (to tag them with tag_entries). Capped by "limit"; if "truncated" comes back true, narrow the filters before treating the list as complete (the totals always cover every match).',
   inputSchema: obj({
     from: DATE('First day to include.'),
     to: DATE('Last day to include.'),
     kind: S('Only this kind.', { enum: ['expense', 'income', 'giving', 'transfer', 'loan'] }),
     account: S('Account name or id (matches money leaving or arriving).'),
     category: S('Category name or id.'),
-    person: S('Person in a loan.'),
-    search: S('Words to look for in the note, category, account, person or bill.'),
+    place: S('Place name or id (part of a name works).'),
+    person: S('Person on the entry (spent on, sent to, received from) or in its loan; name or id, part of a name works.'),
+    item: S('Words in a broken-down item\'s name, like "graham".'),
+    untagged: S('Only spending, income and giving with no place (or no person) yet.', { enum: ['place', 'person'] }),
+    search: S('Words to look for in the note, category, account, place, person, items or bill.'),
     limit: N('How many to return (default 50, at most 200).'),
   }),
   readOnly: true,
@@ -380,8 +447,12 @@ const listEntries: Tool = {
     const account = text(a, 'account') ? pickAccount(d, text(a, 'account')!) : null
     const category = text(a, 'category') ? pickCategory(d, text(a, 'category')!) : null
     const person = text(a, 'person')
+    const place = text(a, 'place')
+    const item = text(a, 'item')?.toLowerCase() ?? null
+    const untagged = a.untagged == null ? null : oneOf(a, 'untagged', ['place', 'person'] as const)
     const words = text(a, 'search')?.toLowerCase() ?? null
     const max = limit(a, 50, 200)
+    const like = (id: string | null | undefined, map: Map<string, string>, ref: string) => !!id && (id === ref || lower(map.get(id) ?? '').includes(lower(ref)))
 
     const matched = d.transactions
       .filter((t) => t.occurred_on >= from! && t.occurred_on <= to!)
@@ -391,13 +462,17 @@ const listEntries: Tool = {
       .filter((t) => {
         if (!person) return true
         const loan = t.debt_id ? n.debt.get(t.debt_id) : undefined
-        return Boolean(loan && lower(n.person.get(loan.person_id) ?? '').includes(lower(person)))
+        return like(t.person_id, n.person, person) || like(loan?.person_id, n.person, person)
       })
+      .filter((t) => !place || like(t.place_id, n.place, place))
+      .filter((t) => !item || (t.items ?? []).some((i) => i.name.toLowerCase().includes(item)))
+      .filter((t) => !untagged || (HAS_PARTIES.includes(t.kind) && !(untagged === 'place' ? t.place_id : t.person_id)))
       .filter((t) => {
         if (!words) return true
         const loan = t.debt_id ? n.debt.get(t.debt_id) : undefined
         const hay = [t.note, t.category_id && n.category.get(t.category_id), n.account.get(t.account_id), t.to_account_id && n.account.get(t.to_account_id),
-          loan?.title, loan && n.person.get(loan.person_id), t.recurring_id && n.bill.get(t.recurring_id)].filter(Boolean).join(' ').toLowerCase()
+          loan?.title, loan && n.person.get(loan.person_id), t.recurring_id && n.bill.get(t.recurring_id),
+          t.place_id && n.place.get(t.place_id), t.person_id && n.person.get(t.person_id), ...(t.items ?? []).map((i) => i.name)].filter(Boolean).join(' ').toLowerCase()
         return hay.includes(words)
       })
       .sort((x, y) => y.occurred_on.localeCompare(x.occurred_on) || withinDay(x, y))
@@ -565,7 +640,7 @@ const addEntry: Tool = {
   name: 'add_entry',
   title: 'Record an entry',
   description:
-    'Record money spent (expense), received (income), given to church or others (giving: tithes, offerings, missions, help), or moved between the person\'s own accounts (transfer). For loans use record_loan, for a bill use pay_bill. Account and category take a name or an id (see get_setup). For past entries the balances already include, set history_only. Returns exactly what was saved.',
+    'Record money spent (expense), received (income), given to church or others (giving: tithes, offerings, missions, help), or moved between the person\'s own accounts (transfer). For loans use record_loan, for a bill use pay_bill. Account and category take a name or an id (see get_setup). Spending, income and giving can also name the place (store) and person, and break the total into items: these feed Activity → Insights. For past entries the balances already include, set history_only. Returns exactly what was saved.',
   inputSchema: obj({
     kind: S('What happened.', { enum: ['expense', 'income', 'giving', 'transfer'] }),
     amount: N('Pesos, more than zero.'),
@@ -574,6 +649,9 @@ const addEntry: Tool = {
     category: S('A category of the same kind. Left out: "Other" when that kind has one.'),
     date: DATE('When it happened (default today).'),
     note: S('Short label, like "Lunch at Jollibee".', { maxLength: 200 }),
+    place: PLACE_ARG,
+    person: PERSON_ARG,
+    items: ITEMS_ARG,
     history_only: HISTORY_ONLY,
   }, ['kind', 'amount', 'account']),
   readOnly: false,
@@ -596,11 +674,22 @@ const addEntry: Tool = {
       cat = ref ? pickCategory(d, ref, kind) : d.categories.find((c) => c.kind === kind && !c.archived && lower(c.name) === 'other') ?? null
       row.category_id = cat?.id ?? null
     }
+    const placeRef = text(a, 'place', { max: 80 })
+    const personRef = text(a, 'person', { max: 60 })
+    const items = itemsArg(a, d, kind)
+    if (kind === 'transfer' && (placeRef || personRef || items?.length)) throw new ToolError('A transfer between their own accounts has no place, person or items.')
+    if (items?.length) (itemsFit(items, amount), (row.items = items))
+    const made = new Map<string, string>()
+    const place = await partyFor(d, db, 'place', placeRef, made)
+    const person = await partyFor(d, db, 'person', personRef, made)
+    if (place) row.place_id = place.id
+    if (person) row.person_id = person.id
     const saved = await db.insert('transactions', row)
     const after = balances(d.accounts, [...d.transactions, saved])
     const balance = { [account.name]: after.get(account.id), ...(to && { [to.name]: after.get(to.id) }) }
     return {
       recorded: entryView(saved, names(d)),
+      ...((place?.added || person?.added) && { added: [place?.added && `place "${place.name}"`, person?.added && `person "${person.name}"`].filter(Boolean) }),
       ...(saved.affects_balance === false ? { history_only: 'counted in totals; balances unchanged', balance_now: balance } : { balance_after: balance }),
     }
   },
@@ -610,7 +699,7 @@ const updateEntry: Tool = {
   name: 'update_entry',
   title: 'Correct an entry',
   description:
-    'Fix a mistake in an entry found with list_entries: its amount, date, account, category, note, or whether it is history only (history_only: true stops it moving a balance; false makes it count again). The kind can\'t change; to change it, delete_entry and record it again.',
+    'Fix or fill in an entry found with list_entries: its amount, date, account, category, note, place, person, items, or whether it is history only (history_only: true stops it moving a balance; false makes it count again). An empty place or person clears it; items replace the whole breakdown (an empty list clears it). To tag many entries with the same place or person at once, use tag_entries. The kind can\'t change; to change it, delete_entry and record it again.',
   inputSchema: obj({
     id: S('The entry\'s id.'),
     amount: N('New amount in pesos.'),
@@ -619,6 +708,9 @@ const updateEntry: Tool = {
     to_account: S('Transfers only: new destination account.'),
     category: S('New category of the same kind (name or id).'),
     note: S('New note; an empty string clears it.', { maxLength: 200 }),
+    place: { ...PLACE_ARG, description: `${PLACE_ARG.description} An empty string clears it.` },
+    person: { ...PERSON_ARG, description: `${PERSON_ARG.description} An empty string clears it.` },
+    items: { ...ITEMS_ARG, type: ['array', 'null'], description: `${ITEMS_ARG.description} Replaces the whole breakdown; [] or null clears it.` },
     history_only: HISTORY_ONLY,
   }, ['id']),
   readOnly: false,
@@ -649,14 +741,87 @@ const updateEntry: Tool = {
     if (typeof a.note === 'string') patch.note = text(a, 'note', { max: 200 })
     const history = flag(a, 'history_only')
     if (history != null) patch.affects_balance = !history
-    if (!Object.keys(patch).length) throw new ToolError('Nothing to change: give at least one of amount, date, account, to_account, category, note or history_only.')
+    // where, who and the breakdown
+    const wantsParties = a.place !== undefined || a.person !== undefined || a.items !== undefined
+    if (wantsParties && !HAS_PARTIES.includes(t.kind)) throw new ToolError(`A ${KIND_LABEL[t.kind]} has no place, person or items; only spending, income and giving do.`)
+    const made = new Map<string, string>()
+    let added: string[] = []
+    for (const kind of ['place', 'person'] as const) {
+      if (a[kind] === undefined) continue
+      const ref = text(a, kind, { max: kind === 'place' ? 80 : 60 })
+      const p = await partyFor(d, db, kind, ref, made)
+      patch[kind === 'place' ? 'place_id' : 'person_id'] = p?.id ?? null
+      if (p?.added) added = [...added, `${kind} "${p.name}"`]
+    }
+    const items = itemsArg(a, d, t.kind)
+    if (items) patch.items = items.length ? items : null
+    const finalItems = patch.items !== undefined ? patch.items : t.items
+    if (finalItems?.length && ('amount' in patch || 'items' in patch)) itemsFit(finalItems, patch.amount ?? t.amount)
+    if (!Object.keys(patch).length) throw new ToolError('Nothing to change: give at least one of amount, date, account, to_account, category, note, place, person, items or history_only.')
     const saved = await db.update('transactions', t.id, patch)
     const n = names(d)
-    const balancesMoved = ['amount', 'account_id', 'to_account_id', 'affects_balance'].some((k) => k in patch)
-    if (!balancesMoved) return { before: entryView(t, n), after: entryView(saved, n) }
-    const bal = balances(d.accounts, d.transactions.map((x) => (x.id === t.id ? saved : x)))
-    const touched = [...new Set([t.account_id, t.to_account_id, saved.account_id, saved.to_account_id])].filter(Boolean) as string[]
-    return { before: entryView(t, n), after: entryView(saved, n), balances_now: Object.fromEntries(touched.map((id) => [n.account.get(id) ?? id, bal.get(id) ?? 0])) }
+    if (added.length) return { before: entryView(t, n), after: entryView(saved, n), added, ...balancesAfter(d, t, saved, patch, n) }
+    return { before: entryView(t, n), after: entryView(saved, n), ...balancesAfter(d, t, saved, patch, n) }
+  },
+}
+
+/** The balances an update moved, if it moved any. */
+function balancesAfter(d: Data, t: Tx, saved: Tx, patch: Partial<Tx>, n: Names) {
+  const balancesMoved = ['amount', 'account_id', 'to_account_id', 'affects_balance'].some((k) => k in patch)
+  if (!balancesMoved) return {}
+  const bal = balances(d.accounts, d.transactions.map((x) => (x.id === t.id ? saved : x)))
+  const touched = [...new Set([t.account_id, t.to_account_id, saved.account_id, saved.to_account_id])].filter(Boolean) as string[]
+  return { balances_now: Object.fromEntries(touched.map((id) => [n.account.get(id) ?? id, bal.get(id) ?? 0])) }
+}
+
+const tagEntries: Tool = {
+  name: 'tag_entries',
+  title: 'Tag entries with a place or person',
+  description:
+    'Set the place (store) and/or person on many entries at once, e.g. every November entry from SM, so they show up in Activity → Insights. Find the ids with list_entries (untagged: "place" lists the ones with none yet). Only spending, income and giving can carry them. A new name is added once. An empty string clears it. Nothing else on the entries changes.',
+  inputSchema: obj({
+    ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 300, description: 'The entries\' ids.' },
+    place: { ...PLACE_ARG, description: `${PLACE_ARG.description} An empty string clears it.` },
+    person: { ...PERSON_ARG, description: `${PERSON_ARG.description} An empty string clears it.` },
+  }, ['ids']),
+  readOnly: false,
+  async run(a, { db }) {
+    if (!Array.isArray(a.ids) || !a.ids.length || !a.ids.every((x) => typeof x === 'string')) throw new ToolError('"ids" should be a list of entry ids.')
+    if (a.ids.length > 300) throw new ToolError('At most 300 entries at a time.')
+    if (a.place === undefined && a.person === undefined) throw new ToolError('Give a place, a person, or both.')
+    const d = await db.load()
+    const ids = [...new Set(a.ids as string[])]
+    const byId = new Map(d.transactions.map((t) => [t.id, t]))
+    const unknown = ids.filter((id) => !byId.has(id))
+    if (unknown.length) throw new ToolError(`No entries with these ids: ${unknown.slice(0, 10).join(', ')}. Find them with list_entries.`)
+    const wrong = ids.map((id) => byId.get(id)!).filter((t) => !HAS_PARTIES.includes(t.kind))
+    if (wrong.length) throw new ToolError(`Only spending, income and giving carry a place or person. Leave out: ${wrong.slice(0, 10).map((t) => `${t.id} (${KIND_LABEL[t.kind]})`).join(', ')}.`)
+    const made = new Map<string, string>()
+    const patch: Partial<Tx> = {}
+    const added: string[] = []
+    for (const kind of ['place', 'person'] as const) {
+      if (a[kind] === undefined) continue
+      const p = await partyFor(d, db, kind, text(a, kind, { max: kind === 'place' ? 80 : 60 }), made)
+      patch[kind === 'place' ? 'place_id' : 'person_id'] = p?.id ?? null
+      if (p?.added) added.push(`${kind} "${p.name}"`)
+    }
+    let changed = 0
+    for (const id of ids) {
+      const t = byId.get(id)!
+      const diff = Object.fromEntries(Object.entries(patch).filter(([k, v]) => t[k as keyof Tx] !== v))
+      if (!Object.keys(diff).length) continue
+      await db.update('transactions', id, diff)
+      changed++
+    }
+    const n = names(d)
+    return {
+      tagged: ids.length,
+      changed,
+      already_so: ids.length - changed,
+      ...(patch.place_id !== undefined && { place: patch.place_id ? n.place.get(patch.place_id) ?? null : null }),
+      ...(patch.person_id !== undefined && { person: patch.person_id ? n.person.get(patch.person_id) ?? null : null }),
+      ...(added.length && { added }),
+    }
   },
 }
 
@@ -892,5 +1057,5 @@ const updateNote: Tool = {
 
 export const TOOLS: Tool[] = [
   overview, getSetup, listEntries, spendingReport, listBills, listLoans, listGoals, listNotes,
-  addEntry, updateEntry, payBill, recordLoan, recordLoanPayment, addToGoal, addNote, updateNote,
+  addEntry, updateEntry, tagEntries, payBill, recordLoan, recordLoanPayment, addToGoal, addNote, updateNote,
 ]
