@@ -9,7 +9,7 @@
 //   MANNA_AI_UNLIMITED       comma-separated user ids or emails with no limit
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { system, TOOL, type Context, type EntryOut } from './prompt.ts'
-import { cleanEntries, cleanPhotos } from './clean.ts'
+import { cleanEntries, cleanPhotos, ownVoice } from './clean.ts'
 import { current, refund, resetsOn, spend } from './usage.ts'
 
 const MODEL = Deno.env.get('MANNA_MODEL') ?? 'claude-haiku-5-5'
@@ -164,7 +164,7 @@ Deno.serve(async (req) => {
       return json({ reply: 'Sorry, I didn’t catch that.', entries: [], photos: [], usage: { ...usage, used: Math.max(0, usage.used - 1 - images.length) } })
     }
     return json({
-      reply: String(call.input.reply ?? '').slice(0, 1000),
+      reply: ownVoice(String(call.input.reply ?? '').slice(0, 1000)),
       entries: cleanEntries(call.input.entries, ctx, images.length),
       photos: cleanPhotos(call.input.photos, images.length),
       usage,

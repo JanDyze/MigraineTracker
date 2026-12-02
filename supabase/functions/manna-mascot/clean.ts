@@ -12,6 +12,12 @@ const canonChoice = (v: string | undefined) => {
   return m && CHOICE_ALIASES[m[1]] ? `${CHOICE_ALIASES[m[1]]}:${m[2]}` : v
 }
 
+/** KATY speaks as KATY: a slip like "Ate KATY" becomes "KATY". Only that exact pairing, never the word "ate" alone
+ * (it's also English: "you ate at Jollibee", and it's right for someone else, like "Ate Joy"). */
+export function ownVoice(s: string): string {
+  return s.replace(/\b(?:ate|Ate|ATE)\s+(KATY|Katy|katy)\b/g, 'KATY')
+}
+
 export function cleanEntries(raw: unknown, c: Context, photoCount: number): EntryOut[] {
   const acc = new Set(c.accounts.map((a) => a.id))
   const cat = new Map(c.categories.map((x) => [x.id, x.kind]))
