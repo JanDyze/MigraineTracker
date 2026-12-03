@@ -15,8 +15,8 @@ const B = (description: string) => ({ type: 'boolean', description })
 const ACCOUNT_KINDS = ['cash', 'bank', 'ewallet', 'card', 'savings'] as const
 const CATEGORY_KINDS = ['expense', 'income', 'giving'] as const
 const FREQUENCIES = ['weekly', 'monthly', 'yearly'] as const
-// the icons the app can draw (app/src/components/Glyph.tsx PICKABLE)
-const ICONS = ['food', 'coffee', 'transport', 'bolt', 'home', 'basket', 'heart', 'people', 'bag', 'spark', 'repeat', 'school', 'phone', 'gift', 'plane', 'laptop', 'shield', 'piggy', 'briefcase', 'tool', 'wheat', 'envelope', 'globe', 'hands', 'wallet', 'bank', 'card', 'dot', 'jar'] as const
+// the icons the app can draw (Manna app/src/components/Glyph.tsx PICKABLE, from icons-more.ts ICON_GROUPS)
+const ICONS = ['food', 'rice', 'noodles', 'burger', 'pizza', 'bread', 'egg', 'fish', 'apple', 'cake', 'icecream', 'coffee', 'hotcoffee', 'icedcoffee', 'milktea', 'drink', 'basket', 'cart', 'transport', 'jeep', 'bus', 'motor', 'bike', 'car', 'train', 'boat', 'plane', 'fuel', 'pin', 'home', 'bolt', 'water', 'wifi', 'flame', 'bulb', 'plug', 'phone', 'tv', 'key', 'sofa', 'laundry', 'fan', 'paid', 'date', 'repeat', 'tool', 'bag', 'shirt', 'shoe', 'tag', 'box', 'beauty', 'scissors', 'gem', 'gift', 'heart', 'health', 'pill', 'tooth', 'gym', 'people', 'family', 'baby', 'paw', 'school', 'book', 'game', 'music', 'movie', 'ticket', 'snap', 'ball', 'party', 'balloon', 'beach', 'mountain', 'laptop', 'wheat', 'church', 'cross', 'bible', 'pray', 'dove', 'candle', 'hands', 'envelope', 'globe', 'wallet', 'coins', 'cash', 'card', 'bank', 'piggy', 'jar', 'safe', 'growth', 'percent', 'calc', 'briefcase', 'shield', 'lock', 'spark', 'sparkles', 'star', 'crown', 'trophy', 'target', 'rocket', 'sprout', 'plant', 'sun', 'moon', 'cloud', 'umbrella', 'rainbow', 'smile', 'thumbs', 'chat', 'megaphone', 'bell', 'clock', 'hourglass', 'flag', 'dot'] as const
 const ICON = (fallback: string) => S(`Icon (default "${fallback}").`, { enum: [...ICONS] })
 
 const now = () => new Date().toISOString()
