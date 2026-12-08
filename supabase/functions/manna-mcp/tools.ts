@@ -405,6 +405,22 @@ async function withPeopleIds(d: Data, db: Db, refs: string[], first: string | nu
   return ids
 }
 
+/**
+ * An entry's people after a change, kept tidy: the first person is never also in with_people, and if the first
+ * person is gone the next one moves up. Writes person_id / with_people into the patch only when they differ from
+ * what's stored, or were already in the patch.
+ */
+function settlePeople(t: Partial<Tx> | undefined, patch: Partial<Tx>): void {
+  const storedFirst = t?.person_id ?? null
+  const storedOthers = t?.with_people ?? []
+  let first = 'person_id' in patch ? patch.person_id ?? null : storedFirst
+  let others = [...new Set('with_people' in patch ? patch.with_people ?? [] : storedOthers)].filter((id) => id !== first)
+  if (!first && others.length) [first, ...others] = others
+  if (first !== storedFirst || 'person_id' in patch) patch.person_id = first
+  const same = storedOthers.length === others.length && storedOthers.every((id, i) => id === others[i])
+  if (!same || 'with_people' in patch) patch.with_people = others
+}
+
 export function itemsFit(items: TxItem[], amount: number) {
   const sum = round2(items.reduce((s, i) => s + (i.amount ?? 0), 0))
   if (sum > amount + 0.004) throw new ToolError(`The items add up to ${sum}, more than the entry's ${amount}. Fix an item or the amount.`)
@@ -785,6 +801,7 @@ const addEntry: Tool = {
     const addedNames = [place?.added && `place "${place.name}"`, person?.added && `person "${person.name}"`].filter(Boolean) as string[]
     if (others?.length) {
       const ids = await withPeopleIds(d, db, others, person?.id ?? null, made, addedNames)
+      if (!row.person_id && ids.length) row.person_id = ids.shift()
       if (ids.length) row.with_people = ids
     }
     const feeAmount = money(a, 'fee')
@@ -903,6 +920,7 @@ async function resolveParties(d: Data, db: Db, parties: PartyRefs, patch: Partia
     const first = 'person_id' in patch ? patch.person_id : t?.person_id
     patch.with_people = await withPeopleIds(d, db, parties.with_people, first, made, added)
   }
+  if ('person_id' in patch || parties.with_people) settlePeople(t, patch)
   return added
 }
 
@@ -1009,7 +1027,9 @@ const tagEntries: Tool = {
     let changed = 0
     for (const id of ids) {
       const t = byId.get(id)!
-      const diff = Object.fromEntries(Object.entries(patch).filter(([k, v]) => t[k as keyof Tx] !== v))
+      const own: Partial<Tx> = { ...patch }
+      if ('person_id' in own) settlePeople(t, own)
+      const diff = Object.fromEntries(Object.entries(own).filter(([k, v]) => k === 'with_people' ? JSON.stringify(t.with_people ?? []) !== JSON.stringify(v) : t[k as keyof Tx] !== v))
       if (!Object.keys(diff).length) continue
       await db.update('transactions', id, diff)
       changed++

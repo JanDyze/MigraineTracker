@@ -114,6 +114,44 @@ describe('more than one person', () => {
     expect(r.results[0].changed).toEqual(['with_people'])
     expect(data.transactions[0].with_people).toEqual([])
   })
+  const mikeAndMJ = () => {
+    const d = baseData()
+    d.people.push({ id: 'p-mike', name: 'Mike', note: null } as never, { id: 'p-mj', name: 'MJ', note: null } as never)
+    d.transactions.push(tx({ id: 't1', person_id: 'p-mike', with_people: ['p-mj'] }))
+    return d
+  }
+  it('update_entry: naming someone already in with_people as the person drops them from it', async () => {
+    const { call, data } = fakeDb(mikeAndMJ())
+    await call('update_entry', { id: 't1', person: 'MJ' })
+    expect(data.transactions[0]).toMatchObject({ person_id: 'p-mj', with_people: [] })
+  })
+  it('update_entry: clearing the person moves the next one up', async () => {
+    const { call, data } = fakeDb(mikeAndMJ())
+    await call('update_entry', { id: 't1', person: '' })
+    expect(data.transactions[0]).toMatchObject({ person_id: 'p-mj', with_people: [] })
+  })
+  it('add_entry: with_people without a person makes the first one the person', async () => {
+    const { call, data } = fakeDb()
+    const r = await call('add_entry', { kind: 'expense', amount: 100, account: 'Wallet', category: 'Food', with_people: ['MJ'] })
+    expect(data.transactions[0].person_id).toBe(data.people[0].id)
+    expect(data.transactions[0].with_people ?? []).toEqual([])
+    expect(r.recorded.person).toBe('MJ')
+    expect(r.recorded.with_people).toBeUndefined()
+  })
+  it('tag_entries: setting the person drops them from with_people', async () => {
+    const { call, data } = fakeDb(mikeAndMJ())
+    await call('tag_entries', { ids: ['t1'], person: 'MJ' })
+    expect(data.transactions[0]).toMatchObject({ person_id: 'p-mj', with_people: [] })
+  })
+  it('update_entries: a note-only change on an entry with no people writes neither field', async () => {
+    const d = baseData()
+    d.transactions.push(tx({ id: 't1' }))
+    const { call, data } = fakeDb(d)
+    const r = await call('update_entries', { changes: [{ id: 't1', note: 'x' }] })
+    expect(r.results[0].changed).toEqual(['note'])
+    expect(data.transactions[0].person_id ?? null).toBeNull()
+    expect(data.transactions[0].with_people ?? null).toBeNull()
+  })
 })
 
 describe('items without a price', () => {
