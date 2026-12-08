@@ -12,5 +12,6 @@ describe('the connector', () => {
       expect(all.has(name)).toBe(true)
     }
     expect(INSTRUCTIONS).toContain('compact: true')
+    expect(INSTRUCTIONS).toContain('(with compact: true, a short line each, without items, and up to 500, for long reviews)')
   })
 })

@@ -24,6 +24,22 @@ describe('linking entries to bills', () => {
     expect(data.transactions[0]).toMatchObject({ recurring_id: BILL, note: 'Meralco' })
     expect(data.recurring[0]).toMatchObject({ next_due: '2027-01-06', payments_left: 2 })
     expect(r).toMatchObject({ was_due: '2026-12-06', next_due: '2027-01-06', payments_left: 2 })
+    expect(r.linked).toMatchObject({ id: 't1' })
+    expect(r.recorded).toBeUndefined()
+  })
+  it('pay_bill with an entry ignores history_only false and empty strings', async () => {
+    const { call } = fakeDb(withEntry())
+    await call('pay_bill', { bill: BILL, entry: 't1', history_only: false, account: '', date: '' })
+  })
+  it('pay_bill still records a new entry under recorded', async () => {
+    const { call } = fakeDb(withEntry())
+    const r = await call('pay_bill', { bill: BILL })
+    expect(r.recorded).toBeDefined()
+    expect(r.linked).toBeUndefined()
+  })
+  it('pay_bill tells how to move the bill on when the entry is already its payment', async () => {
+    const linked = fakeDb(withEntry({ id: 't1', recurring_id: BILL }))
+    await expect(linked.call('pay_bill', { bill: BILL, entry: 't1' })).rejects.toThrow(/unlink it first \(update_entry with bill: ""\) and call pay_bill with entry again, or set next_due with update_bill\.$/)
   })
   it('pay_bill keeps the entry\'s own note', async () => {
     const { call, data } = fakeDb(withEntry({ id: 't1', note: 'Kuryente Nov' }))

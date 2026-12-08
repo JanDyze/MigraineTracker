@@ -183,6 +183,12 @@ export function entryView(t: Tx, n: Names) {
   }
 }
 
+/** Database column -> the argument name Claude knows, for update_entries results. */
+const CHANGED_NAME: Record<string, string> = {
+  occurred_on: 'date', account_id: 'account', to_account_id: 'to_account', category_id: 'category', place_id: 'place',
+  person_id: 'person', recurring_id: 'bill', affects_balance: 'history_only',
+}
+
 /** An entry in a few fields, for long reviews (list_entries compact). A loan entry's person is the loan's. */
 export function compactView(t: Tx, n: Names) {
   const loan = t.debt_id ? n.debt.get(t.debt_id) : undefined
@@ -196,6 +202,7 @@ export function compactView(t: Tx, n: Names) {
     ...(t.category_id && { category: n.category.get(t.category_id) ?? null }),
     ...(t.place_id && { place: n.place.get(t.place_id) ?? null }),
     ...(person && { person: n.person.get(person) ?? null }),
+    ...(t.recurring_id && { bill: n.bill.get(t.recurring_id) ?? null }),
   }
 }
 
@@ -472,7 +479,7 @@ const listEntries: Tool = {
     untagged: S('Only spending, income and giving with no place (or no person) yet.', { enum: ['place', 'person'] }),
     search: S('Words to look for in the note, details, category, account, place, person, items or bill.'),
     limit: N('How many to return (default 50, at most 200; 500 with compact).'),
-    compact: { type: 'boolean', description: 'true for a short line per entry (id, date, kind, amount, note, category, place, person) and up to 500 at a time: for long reviews.' },
+    compact: { type: 'boolean', description: 'true for a short line per entry (id, date, kind, amount, note, category, place, person, bill) and up to 500 at a time: for long reviews.' },
   }),
   readOnly: true,
   async run(a, { db, today }) {
@@ -897,12 +904,14 @@ const updateEntries: Tool = {
     const added: string[] = []
     for (const p of planned) added.push(...(await resolveParties(d, db, p.parties, p.patch, made)))
     const results: { id: string; changed: string[] }[] = []
+    let written = 0
     for (const { t, patch } of planned) {
       const diff = Object.fromEntries(Object.entries(patch).filter(([k, v]) => JSON.stringify(t[k as keyof Tx] ?? null) !== JSON.stringify(v ?? null))) as Partial<Tx>
       if (Object.keys(diff).length) await db.update('transactions', t.id, diff)
-      results.push({ id: t.id, changed: Object.keys(diff) })
+      if (Object.keys(diff).length) written++
+      results.push({ id: t.id, changed: Object.keys(diff).filter((k) => k !== 'day_order').map((k) => CHANGED_NAME[k] ?? k) })
     }
-    const changed = results.filter((r) => r.changed.length).length
+    const changed = written
     return { entries: planned.length, changed, already_so: planned.length - changed, results, ...(added.length && { added: [...new Set(added)] }) }
   },
 }
@@ -990,13 +999,15 @@ const payBill: Tool = {
         : `"${bill.title}" is paused; resume it with update_bill (paused: false) first.`)
     }
     let saved: Tx
+    let adopted = false
     const entryId = text(a, 'entry')
     if (entryId) {
-      if (['account', 'amount', 'date', 'history_only'].some((k) => a[k] != null)) throw new ToolError('With "entry", leave out account, amount, date and history_only: the entry already has them (change them with update_entry).')
+      if (['account', 'amount', 'date', 'history_only'].some((k) => a[k] != null && a[k] !== '' && a[k] !== false)) throw new ToolError('With "entry", leave out account, amount, date and history_only: the entry already has them (change them with update_entry).')
       const t = d.transactions.find((x) => x.id === entryId)
       if (!t) throw new ToolError('No entry with that id. Find it with list_entries.')
-      if (t.recurring_id) throw new ToolError(`That entry is already a payment of "${names(d).bill.get(t.recurring_id) ?? 'another bill'}".`)
+      if (t.recurring_id) throw new ToolError(`That entry is already a payment of "${names(d).bill.get(t.recurring_id) ?? 'another bill'}".${t.recurring_id === bill.id ? ' To move the bill on for it, unlink it first (update_entry with bill: "") and call pay_bill with entry again, or set next_due with update_bill.' : ''}`)
       billFits(bill, t)
+      adopted = true
       saved = await db.update('transactions', t.id, { recurring_id: bill.id, ...(!t.note && { note: bill.title }) })
     } else {
       const card = bill.kind === 'transfer'
@@ -1021,7 +1032,7 @@ const payBill: Tool = {
     const left = bill.payments_left == null ? null : Math.max(0, bill.payments_left - 1)
     await db.update('recurring', bill.id, { next_due: next, ...(left != null && { payments_left: left }), ...(left === 0 && { active: false }) })
     return {
-      recorded: entryView(saved, names(d)),
+      ...(adopted ? { linked: entryView(saved, names(d)) } : { recorded: entryView(saved, names(d)) }),
       bill: bill.title,
       was_due: bill.next_due,
       ...(left === 0 ? { finished: 'that was the last payment; the bill is fully paid and stops reminding' } : { next_due: next }),

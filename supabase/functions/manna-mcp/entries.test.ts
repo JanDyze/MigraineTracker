@@ -23,6 +23,16 @@ describe('list_entries compact', () => {
   })
 })
 
+describe('list_entries compact bill', () => {
+  it('shows the bill title of a linked entry', async () => {
+    const d = baseData()
+    d.transactions.push(tx({ id: 't1', recurring_id: 'bill-meralco' }))
+    const { call } = fakeDb(d)
+    const r = await call('list_entries', { compact: true })
+    expect(r.entries[0].bill).toBe('Meralco')
+  })
+})
+
 describe('update_entries', () => {
   const two = () => {
     const d = baseData()
@@ -40,6 +50,14 @@ describe('update_entries', () => {
     expect(r).toMatchObject({ entries: 2, changed: 2, already_so: 0, added: ['place "Mini Stop"'] })
     expect(data.transactions.find((t) => t.id === 't1')!.items).toHaveLength(2)
     expect(data.transactions.find((t) => t.id === 't2')!.place_id).toBe(data.places[0].id)
+  })
+  it('reports changed fields by the argument names Claude uses', async () => {
+    const d = two()
+    d.transactions[0].day_order = 3
+    const { call } = fakeDb(d)
+    const r = await call('update_entries', { changes: [{ id: 't1', date: '2026-11-30', bill: 'Meralco', note: 'x' }] })
+    expect(r.changed).toBe(1)
+    expect([...r.results[0].changed].sort()).toEqual(['bill', 'date', 'note'])
   })
   it('saves nothing when one change is wrong', async () => {
     const { call, data } = fakeDb(two())
