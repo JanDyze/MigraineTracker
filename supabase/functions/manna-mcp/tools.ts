@@ -183,6 +183,22 @@ export function entryView(t: Tx, n: Names) {
   }
 }
 
+/** An entry in a few fields, for long reviews (list_entries compact). A loan entry's person is the loan's. */
+export function compactView(t: Tx, n: Names) {
+  const loan = t.debt_id ? n.debt.get(t.debt_id) : undefined
+  const person = t.person_id ?? loan?.person_id
+  return {
+    id: t.id,
+    date: t.occurred_on,
+    kind: t.kind,
+    amount: t.amount,
+    note: t.note,
+    ...(t.category_id && { category: n.category.get(t.category_id) ?? null }),
+    ...(t.place_id && { place: n.place.get(t.place_id) ?? null }),
+    ...(person && { person: n.person.get(person) ?? null }),
+  }
+}
+
 export function loanView(x: Debt, d: Data, n: Names, today: string, withPayments = false) {
   const paid = debtPaid(x, d.transactions)
   const left = debtLeft(x, d.transactions)
@@ -443,7 +459,7 @@ const listEntries: Tool = {
   name: 'list_entries',
   title: 'Find entries',
   description:
-    'Entries (every movement of money), newest day first and, within a day, in the order the app shows them (arrange_day changes it), with totals for everything that matched. Each shows its place, person and items when it has them. With no dates it covers the current month. Filter by kind, account, category, place, person (on the entry or its loan), item, words, or "untagged" to find entries with no place or person yet (to tag them with tag_entries). Capped by "limit"; if "truncated" comes back true, narrow the filters before treating the list as complete (the totals always cover every match).',
+    'Entries (every movement of money), newest day first and, within a day, in the order the app shows them (arrange_day changes it), with totals for everything that matched. Each shows its place, person and items when it has them. With no dates it covers the current month. Filter by kind, account, category, place, person (on the entry or its loan), item, words, or "untagged" to find entries with no place or person yet (to tag them with tag_entries). Capped by "limit"; if "truncated" comes back true, narrow the filters before treating the list as complete (the totals always cover every match). With compact: true each entry is one short line, for reviews of many.',
   inputSchema: obj({
     from: DATE('First day to include.'),
     to: DATE('Last day to include.'),
@@ -455,7 +471,8 @@ const listEntries: Tool = {
     item: S('Words in a broken-down item\'s name, like "graham".'),
     untagged: S('Only spending, income and giving with no place (or no person) yet.', { enum: ['place', 'person'] }),
     search: S('Words to look for in the note, details, category, account, place, person, items or bill.'),
-    limit: N('How many to return (default 50, at most 200).'),
+    limit: N('How many to return (default 50, at most 200; 500 with compact).'),
+    compact: { type: 'boolean', description: 'true for a short line per entry (id, date, kind, amount, note, category, place, person) and up to 500 at a time: for long reviews.' },
   }),
   readOnly: true,
   async run(a, { db, today }) {
@@ -479,7 +496,8 @@ const listEntries: Tool = {
     const item = text(a, 'item')?.toLowerCase() ?? null
     const untagged = a.untagged == null ? null : oneOf(a, 'untagged', ['place', 'person'] as const)
     const words = text(a, 'search')?.toLowerCase() ?? null
-    const max = limit(a, 50, 200)
+    const compact = flag(a, 'compact') === true
+    const max = limit(a, 50, compact ? 500 : 200)
     const like = (id: string | null | undefined, map: Map<string, string>, ref: string) => !!id && (id === ref || lower(map.get(id) ?? '').includes(lower(ref)))
 
     const matched = d.transactions
@@ -515,7 +533,7 @@ const listEntries: Tool = {
       ...(matched.some(isFix) && { balance_fixes: matched.filter(isFix).length }),
       truncated: matched.length > max,
       totals: { income: total('income'), spent: total('expense'), given: total('giving'), transferred: total('transfer'), loan_money_out: total('debt_out'), loan_money_in: total('debt_in') },
-      entries: matched.slice(0, max).map((t) => entryView(t, n)),
+      entries: matched.slice(0, max).map((t) => (compact ? compactView(t, n) : entryView(t, n))),
     }
   },
 }
