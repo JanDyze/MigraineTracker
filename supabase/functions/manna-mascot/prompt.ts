@@ -12,7 +12,7 @@ export type Context = {
   month?: { month: string; income: number; spent: number; given: number; budget: number; left: number; perDay: number }
   budgets?: { category_id: string; amount: number; spent: number }[]
   goals?: { id: string; name: string; target: number; saved: number; target_on: string | null }[]
-  loans?: { id: string; person: string; direction: 'owed_to_me' | 'i_owe'; title: string; left: number; due_on: string | null }[]
+  loans?: { id: string; person: string; direction: 'owed_to_me' | 'i_owe'; kind?: 'loan' | 'split'; entry?: string; title: string; left: number; due_on: string | null }[]
   tithe?: { due: number; given: number; left: number }
   people: { name: string }[]
   places: { name: string }[]
@@ -21,7 +21,7 @@ export type Context = {
   recent: { kind: string; amount: number; occurred_on: string; place: string | null; category_id: string | null }[]
 }
 
-export const KINDS = ['expense', 'income', 'giving', 'transfer', 'lend', 'borrow', 'note', 'bill_paid', 'bill_skip', 'goal_new', 'goal_add', 'bill_new', 'loan_paid', 'budget'] as const
+export const KINDS = ['expense', 'income', 'giving', 'transfer', 'lend', 'borrow', 'note', 'bill_paid', 'bill_skip', 'goal_new', 'goal_add', 'bill_new', 'loan_paid', 'budget', 'let_go'] as const
 export const FREQUENCIES = ['weekly', 'monthly', 'yearly'] as const
 export const MISSING = ['amount', 'what', 'account', 'to_account', 'grouping', 'duplicate', 'date'] as const
 
@@ -46,6 +46,8 @@ export type EntryOut = {
   goal_id?: string
   target_on?: string
   debt_id?: string
+  let_go_as?: 'expense' | 'giving'
+  split?: { paid_by?: string; shares?: { person: string; amount: number }[]; my_share?: number }
   frequency?: (typeof FREQUENCIES)[number]
   next_due?: string
   photo_indexes?: number[]
@@ -73,7 +75,7 @@ export const TOOL = {
               type: 'string',
               enum: [...KINDS],
               description:
-                'lend: they lent someone money. borrow: someone lent them money. loan_paid: money paid back on one of their open loans, either way. note: something to remember, no money moved. bill_paid: they paid one of their listed bills. bill_skip: they won\'t pay one of their listed bills this time (bill_id); no amount needed. bill_new: a new bill or regular income to be reminded of (amount, note = its name, frequency, next_due). goal_new: a new savings goal (amount = the target, note = its name, target_on). goal_add: money set aside for one of their goals (goal_id). budget: a monthly spending limit for an expense category (category_id, amount).',
+                'lend: they lent someone money. borrow: someone lent them money. loan_paid: money paid back on one of their open loans, either way. note: something to remember, no money moved. bill_paid: they paid one of their listed bills. bill_skip: they won\'t pay one of their listed bills this time (bill_id); no amount needed. bill_new: a new bill or regular income to be reminded of (amount, note = its name, frequency, next_due). goal_new: a new savings goal (amount = the target, note = its name, target_on). goal_add: money set aside for one of their goals (goal_id). budget: a monthly spending limit for an expense category (category_id, amount). let_go: they let an IOU go, so it is closed and not paid back (debt_id from the list).',
             },
             amount: { type: 'number', description: 'Pesos, positive. Omit when unknown (then status is needs, missing amount).' },
             category_id: { type: 'string', description: 'expense, income or giving: a category id of that kind from the list.' },
@@ -83,6 +85,15 @@ export const TOOL = {
             place: { type: 'string', description: 'The store or establishment (e.g. "Puregold", "Jollibee"), from their words or the receipt. Reuse a known place name when it is the same place.' },
             person: { type: 'string', description: 'Who the money went to, came from, or was spent on. Reuse a known name when it is the same person.' },
             with_people: { type: 'array', items: { type: 'string' }, description: 'Other people it was spent with or for, besides person. "Dinner with Mike and MJ": person "Mike", with_people ["MJ"]. Reuse known names.' },
+            split: {
+              type: 'object',
+              description: 'For a shared expense. "Dinner 1500 with Mike and MJ, hati": person Mike, with_people [MJ], split {} (equal). "Mike paid my lunch 300": amount 300, person Mike, split {paid_by: "Mike"}. Give shares only when they said the amounts. my_share only when they said what their own part was.',
+              properties: {
+                paid_by: { type: 'string', description: 'Who paid, when someone else paid for them.' },
+                shares: { type: 'array', items: { type: 'object', properties: { person: { type: 'string' }, amount: { type: 'number' } }, required: ['person', 'amount'] }, description: 'What each person owes, only when they said the amounts.' },
+                my_share: { type: 'number', description: 'Their own part in pesos, only when they said it.' },
+              },
+            },
             items: {
               type: 'array',
               description: 'Receipts: every line item with its price. Typed messages: only if they listed items. Items must not add up to more than amount. An item they named without a price ("utensils and Coke") is an item without amount; never invent a price.',
@@ -95,7 +106,8 @@ export const TOOL = {
             bill_id: { type: 'string', description: 'bill_paid and bill_skip only: the id of the bill from the list.' },
             goal_id: { type: 'string', description: 'goal_add only: the id of the goal from the list.' },
             target_on: { type: 'string', description: 'goal_new only: YYYY-MM-DD they hope to reach it by, if they said.' },
-            debt_id: { type: 'string', description: 'loan_paid only: the id of the loan from the list.' },
+            debt_id: { type: 'string', description: 'loan_paid and let_go only: the id of the loan from the list.' },
+            let_go_as: { type: 'string', enum: ['expense', 'giving'], description: 'let_go only: how to record it, as spending or as giving, only if they said which.' },
             frequency: { type: 'string', enum: [...FREQUENCIES], description: 'bill_new only: how often it comes (default monthly).' },
             next_due: { type: 'string', description: 'bill_new only: YYYY-MM-DD it is next due, if they said (e.g. "on the 15th" is the next 15th).' },
             photo_indexes: { type: 'array', items: { type: 'integer' }, description: 'Indexes (0-based) of the photos that belong to this entry: the receipts it was read from, and a photo of the thing itself.' },
@@ -155,6 +167,9 @@ How to answer: always call "respond". Turn what they say or send into entries.
   - "new bill Netflix 549 monthly on the 15th" is bill_new (amount 549, note "Netflix", frequency monthly, next_due the next 15th, a category; account_id only if they named one). Regular income they want reminders of (salary every 15th) is bill_new with an income category.
   - "Ana paid me back 500" or "I paid Kuya Ben 1000" is loan_paid with that loan's debt_id (loans below). Never more than what's left on the loan; if that's unclear, needs with amount. Money paid to them goes into their usual income account and money they paid comes from their usual expense account, unless they named one (account_assumed).
   - "budget food 6000" or "limit transport to 2k" is budget: category_id of that expense category and the monthly amount.
+  - Hati, split, KKB, or sharing a cost with people is a split on an expense (person, with_people, split). Someone paid for them ("Mike paid my lunch 300") is an expense with split paid_by that person. Never invent shares or amounts; give shares only when they said them.
+  - "Let Mike's 250 go" or "never mind what Mike owes" is let_go with that IOU's debt_id (status ready; add let_go_as only if they said spending or giving). Pick the IOU from the loans below by person and entry; if you can't tell which, needs with debt_id choices.
+  - "Mike paid me back" works for IOUs too (loan_paid).
 - Questions about their money (balances, what's left this month or in a budget, goals, who owes whom, bills, the tithe) or their notes: answer in reply from the figures below, no entries. Use their numbers; never guess.
 
 Photos: each photo is labelled "Photo N" (0-based).
@@ -176,8 +191,8 @@ ${(c.budgets ?? []).map((b) => `- ${cat.get(b.category_id) ?? b.category_id}: �
 Savings goals:
 ${(c.goals ?? []).map((g) => `- ${g.id}: ${g.name}, ₱${g.saved} of ₱${g.target}${g.target_on ? ` by ${g.target_on}` : ''}`).join('\n') || 'none yet'}
 
-Open loans:
-${(c.loans ?? []).map((l) => `- ${l.id}: ${l.person}, ${l.direction === 'owed_to_me' ? 'owes them' : 'they owe'} ₱${l.left} ("${l.title}")${l.due_on ? `, due ${l.due_on}` : ''}`).join('\n') || 'none'}
+Open loans and IOUs (kind: loan is money lent or borrowed; split is an IOU from a shared expense, with entry saying what it was for):
+${(c.loans ?? []).map((l) => `- ${l.id}: ${l.person}, ${l.direction === 'owed_to_me' ? 'owes them' : 'they owe'} ₱${l.left} ("${l.title}")${l.kind === 'split' ? ` [IOU from a split${l.entry ? `: ${l.entry}` : ''}]` : l.kind === 'loan' ? ' [loan]' : ''}${l.due_on ? `, due ${l.due_on}` : ''}`).join('\n') || 'none'}
 
 Categories:
 ${list(c.categories)}

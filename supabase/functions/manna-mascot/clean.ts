@@ -50,6 +50,20 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
         category_id: okCat(i.category_id) ? (i.category_id as string) : null,
       }))
       .filter((i): i is { name: string; amount: number | null; qty?: number; category_id: string | null } => !!i.name)
+    // a split: who paid, what each owes (only when said) and their own part, all bounded
+    const sp = kind === 'expense' && e.split && typeof e.split === 'object' ? (e.split as Record<string, unknown>) : null
+    const split: NonNullable<EntryOut['split']> | undefined = sp
+      ? {
+          ...(str(sp.paid_by, 60) && { paid_by: str(sp.paid_by, 60) }),
+          ...(Array.isArray(sp.shares) && {
+            shares: (sp.shares as Record<string, unknown>[])
+              .slice(0, 10)
+              .map((x) => ({ person: str(x?.person, 60), amount: money(x?.amount) }))
+              .filter((x): x is { person: string; amount: number } => !!x.person && x.amount != null),
+          }),
+          ...(typeof sp.my_share === 'number' && Number.isFinite(sp.my_share) && sp.my_share >= 0 && { my_share: Math.round(sp.my_share * 100) / 100 }),
+        }
+      : undefined
     const entry: EntryOut = {
       ref: str(e.ref, 40) ?? crypto.randomUUID().slice(0, 8),
       status: e.status === 'ready' ? 'ready' : 'needs',
@@ -72,7 +86,9 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
       ...((kind === 'bill_paid' || kind === 'bill_skip') && bills.has(e.bill_id as string) && { bill_id: e.bill_id as string }),
       ...(kind === 'goal_add' && goals.has(e.goal_id as string) && { goal_id: e.goal_id as string }),
       ...(kind === 'goal_new' && typeof e.target_on === 'string' && DATE.test(e.target_on) && { target_on: e.target_on }),
-      ...(kind === 'loan_paid' && loans.has(e.debt_id as string) && { debt_id: e.debt_id as string }),
+      ...((kind === 'loan_paid' || kind === 'let_go') && loans.has(e.debt_id as string) && { debt_id: e.debt_id as string }),
+      ...(kind === 'let_go' && (e.let_go_as === 'expense' || e.let_go_as === 'giving') && { let_go_as: e.let_go_as }),
+      ...(split && { split }),
       ...(kind === 'bill_new' && FREQUENCIES.includes(e.frequency as (typeof FREQUENCIES)[number]) && { frequency: e.frequency as (typeof FREQUENCIES)[number] }),
       ...(kind === 'bill_new' && typeof e.next_due === 'string' && DATE.test(e.next_due) && { next_due: e.next_due }),
       ...(Array.isArray(e.photo_indexes) && {
@@ -99,16 +115,17 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
       }
       if (entry.to_account_id && entry.to_account_id === entry.account_id) delete entry.to_account_id
     }
-    if (kind !== 'note' && kind !== 'bill_skip' && entry.amount == null) need('amount')
+    if (kind !== 'note' && kind !== 'bill_skip' && kind !== 'let_go' && entry.amount == null) need('amount')
     if (kind === 'transfer') {
       if (!entry.account_id) need('account')
       if (!entry.to_account_id) need('to_account')
     }
     if ((kind === 'bill_paid' || kind === 'bill_skip') && !entry.bill_id) need('what')
+    if (kind === 'let_go' && !entry.debt_id) need('what')
     if ((kind === 'lend' || kind === 'borrow') && !entry.person) need('what')
-    if (entry.status === 'needs' && !entry.missing && entry.amount == null && kind !== 'note' && kind !== 'bill_skip') entry.missing = 'amount'
+    if (entry.status === 'needs' && !entry.missing && entry.amount == null && kind !== 'note' && kind !== 'bill_skip' && kind !== 'let_go') entry.missing = 'amount'
     // a question with nothing named as missing: keep it a question, so the app doesn't save over it
-    if (entry.status === 'needs' && !entry.missing && (entry.amount != null || kind === 'bill_skip')) entry.missing = 'what'
+    if (entry.status === 'needs' && !entry.missing && (entry.amount != null || kind === 'bill_skip' || kind === 'let_go')) entry.missing = 'what'
     out.push(entry)
   }
   return out
