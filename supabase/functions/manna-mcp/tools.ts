@@ -751,78 +751,140 @@ const addEntry: Tool = {
   },
 }
 
+/** The fields of one entry change: update_entry's arguments, and each item of update_entries. */
+const ENTRY_FIELDS = {
+  amount: N('New amount in pesos.'),
+  date: DATE('New date.'),
+  account: S('New account (name or id).'),
+  to_account: S('Transfers only: new destination account.'),
+  category: S('New category of the same kind (name or id).'),
+  note: S('New note (the entry\'s title); an empty string clears it.', { maxLength: 200 }),
+  details: S('New details (longer context kept with it); an empty string clears them.', { maxLength: 2000 }),
+  picture: PICTURE_ARG,
+  place: { ...PLACE_ARG, description: `${PLACE_ARG.description} An empty string clears it.` },
+  person: { ...PERSON_ARG, description: `${PERSON_ARG.description} An empty string clears it.` },
+  items: { ...ITEMS_ARG, type: ['array', 'null'], description: `${ITEMS_ARG.description} Replaces the whole breakdown; [] or null clears it.` },
+  history_only: HISTORY_ONLY,
+}
+
+type PartyRefs = { place?: string | null; person?: string | null }
+
+/**
+ * Everything update_entry checks, without writing anything: the entry, its patch, and the place and person names
+ * still to look up. resolveParties adds new names afterwards, so update_entries can check every change first.
+ */
+function entryPatch(a: Args, d: Data): { t: Tx; patch: Partial<Tx>; parties: PartyRefs } {
+  const id = text(a, 'id', { required: true })
+  const t = d.transactions.find((x) => x.id === id)
+  if (!t) throw new ToolError('No entry with that id. Find it with list_entries.')
+  const patch: Partial<Tx> = {}
+  const amount = money(a, 'amount')
+  if (amount != null) {
+    if (t.debt_id) throw new ToolError('This entry belongs to a loan; delete it with delete_entry and record the payment again with record_loan_payment (or change the loan with update_loan), so the loan\'s balance stays right.')
+    patch.amount = amount
+  }
+  const date = day(a, 'date')
+  if (date) patch.occurred_on = date
+  // moved to another day: it joins that day's top until it's arranged there, as in the app
+  if (date && date !== t.occurred_on && t.day_order != null) patch.day_order = null
+  if (text(a, 'account')) patch.account_id = pickAccount(d, text(a, 'account')!).id
+  if (text(a, 'to_account')) {
+    if (t.kind !== 'transfer') throw new ToolError('Only transfers have a "to_account".')
+    patch.to_account_id = pickAccount(d, text(a, 'to_account')!, 'to_account').id
+  }
+  if (t.kind === 'transfer' && (patch.account_id ?? t.account_id) === (patch.to_account_id ?? t.to_account_id)) throw new ToolError('A transfer needs two different accounts.')
+  if (text(a, 'category')) {
+    if (t.kind !== 'expense' && t.kind !== 'income' && t.kind !== 'giving') throw new ToolError(`A ${KIND_LABEL[t.kind]} has no category.`)
+    patch.category_id = pickCategory(d, text(a, 'category')!, t.kind).id
+  }
+  if (typeof a.note === 'string') patch.note = text(a, 'note', { max: 200 })
+  if (typeof a.details === 'string') patch.details = text(a, 'details', { max: 2000 })
+  const picture = pictureArg(a, d)
+  if (picture !== undefined) patch.picture = picture
+  const history = flag(a, 'history_only')
+  if (history != null) patch.affects_balance = !history
+  // where, who and the breakdown
+  const wantsParties = a.place !== undefined || a.person !== undefined || a.items !== undefined
+  if (wantsParties && !HAS_PARTIES.includes(t.kind)) throw new ToolError(`A ${KIND_LABEL[t.kind]} has no place, person or items; only spending, income and giving do.`)
+  const parties: PartyRefs = {}
+  for (const kind of ['place', 'person'] as const) {
+    if (a[kind] !== undefined) parties[kind] = text(a, kind, { max: kind === 'place' ? 80 : 60 })
+  }
+  const items = itemsArg(a, d, t.kind)
+  if (items) patch.items = items.length ? items : null
+  const finalItems = patch.items !== undefined ? patch.items : t.items
+  if (finalItems?.length && ('amount' in patch || 'items' in patch)) itemsFit(finalItems, patch.amount ?? t.amount)
+  if (!Object.keys(patch).length && !Object.keys(parties).length) throw new ToolError('Nothing to change: give at least one of amount, date, account, to_account, category, note, details, picture, place, person, items or history_only.')
+  return { t, patch, parties }
+}
+
+/** Looks up (or adds) the named place and person and puts them in the patch. Returns what it added. */
+async function resolveParties(d: Data, db: Db, parties: PartyRefs, patch: Partial<Tx>, made: Map<string, string>): Promise<string[]> {
+  const added: string[] = []
+  for (const kind of ['place', 'person'] as const) {
+    if (!(kind in parties)) continue
+    const p = await partyFor(d, db, kind, parties[kind] ?? null, made)
+    patch[kind === 'place' ? 'place_id' : 'person_id'] = p?.id ?? null
+    if (p?.added) added.push(`${kind} "${p.name}"`)
+  }
+  return added
+}
+
 const updateEntry: Tool = {
   name: 'update_entry',
   title: 'Correct an entry',
   description:
-    'Fix or fill in an entry found with list_entries: its amount, date, account, category, note (its title), details (longer context), place, person, items, or whether it is history only (history_only: true stops it moving a balance; false makes it count again). An empty place or person clears it; items replace the whole breakdown (an empty list clears it). To tag many entries with the same place or person at once, use tag_entries. The kind can\'t change; to change it, delete_entry and record it again.',
-  inputSchema: obj({
-    id: S('The entry\'s id.'),
-    amount: N('New amount in pesos.'),
-    date: DATE('New date.'),
-    account: S('New account (name or id).'),
-    to_account: S('Transfers only: new destination account.'),
-    category: S('New category of the same kind (name or id).'),
-    note: S('New note (the entry\'s title); an empty string clears it.', { maxLength: 200 }),
-    details: S('New details (longer context kept with it); an empty string clears them.', { maxLength: 2000 }),
-    picture: PICTURE_ARG,
-    place: { ...PLACE_ARG, description: `${PLACE_ARG.description} An empty string clears it.` },
-    person: { ...PERSON_ARG, description: `${PERSON_ARG.description} An empty string clears it.` },
-    items: { ...ITEMS_ARG, type: ['array', 'null'], description: `${ITEMS_ARG.description} Replaces the whole breakdown; [] or null clears it.` },
-    history_only: HISTORY_ONLY,
-  }, ['id']),
+    'Fix or fill in an entry found with list_entries: its amount, date, account, category, note (its title), details (longer context), place, person, items, or whether it is history only (history_only: true stops it moving a balance; false makes it count again). An empty place or person clears it; items replace the whole breakdown (an empty list clears it). To make different changes to many entries, use update_entries; to tag many with the same place or person, tag_entries. The kind can\'t change; to change it, delete_entry and record it again.',
+  inputSchema: obj({ id: S('The entry\'s id.'), ...ENTRY_FIELDS }, ['id']),
   readOnly: false,
   async run(a, { db }) {
     const d = await db.load()
-    const t = d.transactions.find((x) => x.id === text(a, 'id', { required: true }))
-    if (!t) throw new ToolError('No entry with that id. Find it with list_entries.')
-    const patch: Partial<Tx> = {}
-    const amount = money(a, 'amount')
-    if (amount != null) {
-      if (t.debt_id) throw new ToolError('This entry belongs to a loan; delete it with delete_entry and record the payment again with record_loan_payment (or change the loan with update_loan), so the loan\'s balance stays right.')
-      patch.amount = amount
-    }
-    const date = day(a, 'date')
-    if (date) patch.occurred_on = date
-    // moved to another day: it joins that day's top until it's arranged there, as in the app
-    if (date && date !== t.occurred_on && t.day_order != null) patch.day_order = null
-    if (text(a, 'account')) patch.account_id = pickAccount(d, text(a, 'account')!).id
-    if (text(a, 'to_account')) {
-      if (t.kind !== 'transfer') throw new ToolError('Only transfers have a "to_account".')
-      patch.to_account_id = pickAccount(d, text(a, 'to_account')!, 'to_account').id
-    }
-    if (t.kind === 'transfer' && (patch.account_id ?? t.account_id) === (patch.to_account_id ?? t.to_account_id)) throw new ToolError('A transfer needs two different accounts.')
-    if (text(a, 'category')) {
-      if (t.kind !== 'expense' && t.kind !== 'income' && t.kind !== 'giving') throw new ToolError(`A ${KIND_LABEL[t.kind]} has no category.`)
-      patch.category_id = pickCategory(d, text(a, 'category')!, t.kind).id
-    }
-    if (typeof a.note === 'string') patch.note = text(a, 'note', { max: 200 })
-    if (typeof a.details === 'string') patch.details = text(a, 'details', { max: 2000 })
-    const picture = pictureArg(a, d)
-    if (picture !== undefined) patch.picture = picture
-    const history = flag(a, 'history_only')
-    if (history != null) patch.affects_balance = !history
-    // where, who and the breakdown
-    const wantsParties = a.place !== undefined || a.person !== undefined || a.items !== undefined
-    if (wantsParties && !HAS_PARTIES.includes(t.kind)) throw new ToolError(`A ${KIND_LABEL[t.kind]} has no place, person or items; only spending, income and giving do.`)
-    const made = new Map<string, string>()
-    let added: string[] = []
-    for (const kind of ['place', 'person'] as const) {
-      if (a[kind] === undefined) continue
-      const ref = text(a, kind, { max: kind === 'place' ? 80 : 60 })
-      const p = await partyFor(d, db, kind, ref, made)
-      patch[kind === 'place' ? 'place_id' : 'person_id'] = p?.id ?? null
-      if (p?.added) added = [...added, `${kind} "${p.name}"`]
-    }
-    const items = itemsArg(a, d, t.kind)
-    if (items) patch.items = items.length ? items : null
-    const finalItems = patch.items !== undefined ? patch.items : t.items
-    if (finalItems?.length && ('amount' in patch || 'items' in patch)) itemsFit(finalItems, patch.amount ?? t.amount)
-    if (!Object.keys(patch).length) throw new ToolError('Nothing to change: give at least one of amount, date, account, to_account, category, note, details, picture, place, person, items or history_only.')
+    const { t, patch, parties } = entryPatch(a, d)
+    const added = await resolveParties(d, db, parties, patch, new Map())
     const saved = await db.update('transactions', t.id, patch)
     const n = names(d)
-    if (added.length) return { before: entryView(t, n), after: entryView(saved, n), added, ...balancesAfter(d, t, saved, patch, n) }
-    return { before: entryView(t, n), after: entryView(saved, n), ...balancesAfter(d, t, saved, patch, n) }
+    return { before: entryView(t, n), after: entryView(saved, n), ...(added.length && { added }), ...balancesAfter(d, t, saved, patch, n) }
+  },
+}
+
+const updateEntries: Tool = {
+  name: 'update_entries',
+  title: 'Correct many entries',
+  description:
+    'Make different changes to many entries in one call, such as giving dozens of entries their items during a review. Each change is an object with the entry\'s id and the same fields as update_entry. Every change is checked before anything is saved: if one is wrong, nothing is saved and the error says which. Up to 100 at a time.',
+  inputSchema: obj({
+    changes: { type: 'array', minItems: 1, maxItems: 100, description: 'One object per entry: {"id": "…", then the fields to change}.', items: obj({ id: S('The entry\'s id.'), ...ENTRY_FIELDS }, ['id']) },
+  }, ['changes']),
+  readOnly: false,
+  async run(a, { db }) {
+    if (!Array.isArray(a.changes) || !a.changes.length) throw new ToolError('"changes" should be a list like [{"id": "…", "items": [{"name": "Rice", "amount": 50}]}].')
+    if (a.changes.length > 100) throw new ToolError('At most 100 changes at a time.')
+    const d = await db.load()
+    const seen = new Set<string>()
+    const planned = (a.changes as unknown[]).map((raw, i) => {
+      const label = `Change ${i + 1} (${raw && typeof raw === 'object' && typeof (raw as Args).id === 'string' ? (raw as Args).id : 'no id'})`
+      try {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ToolError('it should be an object with an "id".')
+        const p = entryPatch(raw as Args, d)
+        if (seen.has(p.t.id)) throw new ToolError('this entry is already in the list; put all its changes in one object.')
+        seen.add(p.t.id)
+        return p
+      } catch (e) {
+        if (e instanceof ToolError) throw new ToolError(`${label}: ${e.message} Nothing was saved.`)
+        throw e
+      }
+    })
+    const made = new Map<string, string>()
+    const added: string[] = []
+    for (const p of planned) added.push(...(await resolveParties(d, db, p.parties, p.patch, made)))
+    const results: { id: string; changed: string[] }[] = []
+    for (const { t, patch } of planned) {
+      const diff = Object.fromEntries(Object.entries(patch).filter(([k, v]) => JSON.stringify(t[k as keyof Tx] ?? null) !== JSON.stringify(v ?? null))) as Partial<Tx>
+      if (Object.keys(diff).length) await db.update('transactions', t.id, diff)
+      results.push({ id: t.id, changed: Object.keys(diff) })
+    }
+    const changed = results.filter((r) => r.changed.length).length
+    return { entries: planned.length, changed, already_so: planned.length - changed, results, ...(added.length && { added: [...new Set(added)] }) }
   },
 }
 
@@ -1145,5 +1207,5 @@ const updateNote: Tool = {
 
 export const TOOLS: Tool[] = [
   overview, getSetup, listEntries, spendingReport, listBills, listLoans, listGoals, listNotes,
-  addEntry, updateEntry, tagEntries, payBill, recordLoan, recordLoanPayment, addToGoal, addNote, updateNote,
+  addEntry, updateEntry, updateEntries, tagEntries, payBill, recordLoan, recordLoanPayment, addToGoal, addNote, updateNote,
 ]

@@ -22,3 +22,46 @@ describe('list_entries compact', () => {
     expect(full.truncated).toBe(true)
   })
 })
+
+describe('update_entries', () => {
+  const two = () => {
+    const d = baseData()
+    d.transactions.push(tx({ id: 't1', amount: 300 }), tx({ id: 't2', amount: 90 }))
+    return d
+  }
+  it('gives several entries their own items in one call', async () => {
+    const { call, data } = fakeDb(two())
+    const r = await call('update_entries', {
+      changes: [
+        { id: 't1', items: [{ name: 'Rice', amount: 200 }, { name: 'Eggs', amount: 100 }] },
+        { id: 't2', items: [{ name: 'Coke', amount: 90 }], place: 'Mini Stop' },
+      ],
+    })
+    expect(r).toMatchObject({ entries: 2, changed: 2, already_so: 0, added: ['place "Mini Stop"'] })
+    expect(data.transactions.find((t) => t.id === 't1')!.items).toHaveLength(2)
+    expect(data.transactions.find((t) => t.id === 't2')!.place_id).toBe(data.places[0].id)
+  })
+  it('saves nothing when one change is wrong', async () => {
+    const { call, data } = fakeDb(two())
+    await expect(call('update_entries', { changes: [{ id: 't1', person: 'Mike', note: 'Dinner' }, { id: 't2', category: 'Nope' }] }))
+      .rejects.toThrow(/Change 2 \(t2\): No expense category called "Nope".*Nothing was saved\./)
+    expect(data.transactions.find((t) => t.id === 't1')!.note).toBeNull()
+    expect(data.people).toHaveLength(0)
+  })
+  it('refuses the same entry twice', async () => {
+    const { call } = fakeDb(two())
+    await expect(call('update_entries', { changes: [{ id: 't1', note: 'a' }, { id: 't1', note: 'b' }] })).rejects.toThrow(/Change 2 \(t1\).*already in the list/)
+  })
+  it('counts entries that were already so', async () => {
+    const { call } = fakeDb(two())
+    const r = await call('update_entries', { changes: [{ id: 't1', note: '' }] })
+    expect(r).toMatchObject({ entries: 1, changed: 0, already_so: 1 })
+  })
+  it('update_entry still adds a new place and reports balances', async () => {
+    const { call } = fakeDb(two())
+    const r = await call('update_entry', { id: 't1', place: 'SM', amount: 150 })
+    expect(r.after).toMatchObject({ place: 'SM', amount: 150 })
+    expect(r.added).toEqual(['place "SM"'])
+    expect(r.balances_now).toEqual({ Wallet: 760 })
+  })
+})
