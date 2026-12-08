@@ -68,6 +68,16 @@ describe('add_entry with split, paid by me', () => {
     expect(data.debts).toHaveLength(0)
   })
 
+  it('leaves no new place behind when the split is refused', async () => {
+    const { call, data } = fakeDb(people(baseData()))
+    const base = { person: undefined, with_people: undefined, place: 'Jollibee Ayala' }
+    expect(await fail(call('add_entry', split({ ...base, split: { shares: [{ person: 'Mike', amount: 0 }] } })))).toBe('Everyone you split with needs a share above 0.')
+    expect(await fail(call('add_entry', split({ ...base, split: { my_share: 100, shares: [{ person: 'Mike', amount: 1000 }] } })))).toBe('The shares are ₱400 short of the total.')
+    expect(data.places).toHaveLength(0)
+    await call('add_entry', split({ place: 'Jollibee Ayala' }))
+    expect(data.places.map((p) => p.name)).toEqual(['Jollibee Ayala'])
+  })
+
   it('refuses a share that rounds to 0 and a share that is not an amount', async () => {
     const { call } = fakeDb(people(baseData()))
     const base = { person: undefined, with_people: undefined }
@@ -159,6 +169,16 @@ describe('resolve_iou', () => {
     expect(await fail(call('resolve_iou', { loan: id, action: 'let_go' }))).toBe('This one is already settled or let go.')
   })
 
+  it('refuses a second let_go and records only one history entry', async () => {
+    const { call, data } = await dinner()
+    const id = data.debts[0].id
+    await call('resolve_iou', { loan: id, action: 'let_go' })
+    const rows = data.transactions.length
+    expect(await fail(call('resolve_iou', { loan: id, action: 'let_go' }))).toBe('This one is already settled or let go.')
+    expect(data.transactions).toHaveLength(rows)
+    expect(data.transactions.filter((t) => t.affects_balance === false && t.kind === 'expense')).toHaveLength(1)
+  })
+
   it('let_go as giving uses no category', async () => {
     const { call, data } = await dinner()
     const r = await call('resolve_iou', { loan: data.debts[0].id, action: 'let_go', as: 'giving' })
@@ -214,6 +234,14 @@ describe('update_entry on a split', () => {
   it('refuses a new amount', async () => {
     const { call, entryId } = await dinner()
     expect(await fail(call('update_entry', { id: entryId, amount: 400 }))).toContain("Change a split's shares in the app, or delete it and add it again")
+  })
+  it("moves the IOUs' money rows with the account, in update_entry and update_entries", async () => {
+    const { call, data, entryId } = await dinner()
+    await call('update_entry', { id: entryId, account: 'GCash' })
+    expect(data.transactions.filter((t) => t.kind === 'debt_out').map((t) => t.account_id)).toEqual([ACC.gcash, ACC.gcash])
+    await call('update_entries', { changes: [{ id: entryId, account: 'Wallet' }] })
+    expect(data.transactions.filter((t) => t.kind === 'debt_out').map((t) => t.account_id)).toEqual([ACC.wallet, ACC.wallet])
+    expect(data.transactions.find((t) => t.id === entryId)?.account_id).toBe(ACC.wallet)
   })
   it('still changes note, category, place and date', async () => {
     const { call, data, entryId } = await dinner()

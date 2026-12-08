@@ -6,7 +6,7 @@ import {
   addDays, balances, cardStatus, debtLeft, debtPaid, daysBetween, dueLabel, endOfMonth, frequencyLabel, goalSaved, isDate, isFix, monthOf, monthPlan,
   moneyPicture, monthTotals, nextDue, round2, shiftMonth, tithe, withinDay,
 } from './money.ts'
-import { equalShares, iousOf, letGo, makeLoan, saveSplit } from './split.ts'
+import { equalShares, iousOf, letGo, makeLoan, saveSplit, splitProblem } from './split.ts'
 
 export interface Db {
   /** Every row of the person's Manna (personal scale: the app loads it all too). */
@@ -800,9 +800,7 @@ async function addSplit(a: Args, d: Data, db: Db, today: string, total: number) 
   }
   const made = new Map<string, string>()
   const placeRef = text(a, 'place', { max: 80 })
-  const place = await partyFor(d, db, 'place', placeRef, made)
-  if (place) base.place_id = place.id
-  const addedNames = [place?.added && `place "${place.name}"`].filter(Boolean) as string[]
+  const addedNames: string[] = []
   const resolvePerson = async (r: string) => {
     const p = (await partyFor(d, db, 'person', r, made))!
     if (p.added) addedNames.push(`person "${p.name}"`)
@@ -834,6 +832,14 @@ async function addSplit(a: Args, d: Data, db: Db, today: string, total: number) 
     const [mine, ...theirs] = equalShares(total, refs.length)
     shares = refs.map((person, i) => ({ person, amount: theirs[i] }))
     if (!myShareGiven) myShare = mine
+  }
+  // check the split before anything is created, so a refused one leaves no new place behind
+  const problem = splitProblem(total, { paidBy: byMe ? 'me' : paidByRef!, myShare: round2(myShare), shares: shares.map((x) => ({ ...x, amount: round2(x.amount) })) })
+  if (problem) throw new ToolError(problem)
+  const place = await partyFor(d, db, 'place', placeRef, made)
+  if (place) {
+    base.place_id = place.id
+    if (place.added) addedNames.unshift(`place "${place.name}"`)
   }
   const result = await saveSplit(db, d, base, { paidBy: byMe ? 'me' : paidByRef!, shares, myShare }, resolvePerson)
   const n = names(d)
@@ -1030,6 +1036,17 @@ async function resolveParties(d: Data, db: Db, parties: PartyRefs, patch: Partia
   return added
 }
 
+/** A split's IOUs lent money out of the account it was paid from: when the entry's account changes, those money rows follow. */
+async function moveSplitRows(db: Db, d: Data, t: Tx, patch: Partial<Tx>): Promise<void> {
+  if (!patch.account_id || patch.account_id === t.account_id) return
+  const ids = new Set(iousOf(t.id, d.debts).map((x) => x.id))
+  for (const row of d.transactions) {
+    if (row.kind !== 'debt_out' || !row.debt_id || !ids.has(row.debt_id)) continue
+    await db.update('transactions', row.id, { account_id: patch.account_id })
+    row.account_id = patch.account_id
+  }
+}
+
 const updateEntry: Tool = {
   name: 'update_entry',
   title: 'Correct an entry',
@@ -1042,6 +1059,7 @@ const updateEntry: Tool = {
     const { t, patch, parties } = entryPatch(a, d)
     const added = await resolveParties(d, db, parties, patch, new Map(), t)
     const saved = await db.update('transactions', t.id, patch)
+    await moveSplitRows(db, d, t, patch)
     const n = names(d)
     return { before: entryView(t, n), after: entryView(saved, n), ...(added.length && { added }), ...balancesAfter(d, t, saved, patch, n) }
   },
@@ -1082,6 +1100,7 @@ const updateEntries: Tool = {
     for (const { t, patch } of planned) {
       const diff = Object.fromEntries(Object.entries(patch).filter(([k, v]) => JSON.stringify(t[k as keyof Tx] ?? null) !== JSON.stringify(v ?? null))) as Partial<Tx>
       if (Object.keys(diff).length) await db.update('transactions', t.id, diff)
+      await moveSplitRows(db, d, t, diff)
       if (Object.keys(diff).length) written++
       results.push({ id: t.id, changed: Object.keys(diff).filter((k) => k !== 'day_order').map((k) => CHANGED_NAME[k] ?? k) })
     }
