@@ -751,6 +751,15 @@ const addEntry: Tool = {
   },
 }
 
+/** An entry can be a bill's payment only when it moves money the way the bill does. */
+function billFits(bill: Tables['recurring'], t: Tx) {
+  if (bill.kind === 'transfer') {
+    if (t.kind !== 'transfer' || t.to_account_id !== bill.to_account_id) throw new ToolError(`"${bill.title}" is a card payment: only a transfer to that card can be its payment.`)
+    return
+  }
+  if (t.kind !== bill.kind) throw new ToolError(`"${bill.title}" is ${bill.kind === 'expense' ? 'a bill (expense)' : `regular ${bill.kind}`}; this entry is ${KIND_LABEL[t.kind]}.`)
+}
+
 /** The fields of one entry change: update_entry's arguments, and each item of update_entries. */
 const ENTRY_FIELDS = {
   amount: N('New amount in pesos.'),
@@ -765,6 +774,7 @@ const ENTRY_FIELDS = {
   person: { ...PERSON_ARG, description: `${PERSON_ARG.description} An empty string clears it.` },
   items: { ...ITEMS_ARG, type: ['array', 'null'], description: `${ITEMS_ARG.description} Replaces the whole breakdown; [] or null clears it.` },
   history_only: HISTORY_ONLY,
+  bill: S('The bill this entry paid (its id from list_bills, or its exact title). This only links it, for past payments: the bill\'s schedule doesn\'t move (pay_bill with "entry" moves it). An empty string unlinks it.'),
 }
 
 type PartyRefs = { place?: string | null; person?: string | null }
@@ -803,6 +813,15 @@ function entryPatch(a: Args, d: Data): { t: Tx; patch: Partial<Tx>; parties: Par
   if (picture !== undefined) patch.picture = picture
   const history = flag(a, 'history_only')
   if (history != null) patch.affects_balance = !history
+  if (a.bill !== undefined) {
+    const ref = text(a, 'bill')
+    if (!ref) patch.recurring_id = null
+    else {
+      const bill = pickById(d.recurring, ref, 'bill', (r) => r.title, 'list_bills')
+      billFits(bill, t)
+      patch.recurring_id = bill.id
+    }
+  }
   // where, who and the breakdown
   const wantsParties = a.place !== undefined || a.person !== undefined || a.items !== undefined
   if (wantsParties && !HAS_PARTIES.includes(t.kind)) throw new ToolError(`A ${KIND_LABEL[t.kind]} has no place, person or items; only spending, income and giving do.`)
@@ -814,7 +833,7 @@ function entryPatch(a: Args, d: Data): { t: Tx; patch: Partial<Tx>; parties: Par
   if (items) patch.items = items.length ? items : null
   const finalItems = patch.items !== undefined ? patch.items : t.items
   if (finalItems?.length && ('amount' in patch || 'items' in patch)) itemsFit(finalItems, patch.amount ?? t.amount)
-  if (!Object.keys(patch).length && !Object.keys(parties).length) throw new ToolError('Nothing to change: give at least one of amount, date, account, to_account, category, note, details, picture, place, person, items or history_only.')
+  if (!Object.keys(patch).length && !Object.keys(parties).length) throw new ToolError('Nothing to change: give at least one of amount, date, account, to_account, category, note, details, picture, place, person, items, history_only or bill.')
   return { t, patch, parties }
 }
 
@@ -952,13 +971,14 @@ const payBill: Tool = {
   name: 'pay_bill',
   title: 'Mark a bill paid',
   description:
-    'Record a bill (or regular income) as paid or received, the way the app\'s "Mark paid" does: it saves the entry and moves the bill to its next due date. A card payment records a transfer from the paying account to the card. A bill with payments_left counts down, and the last payment finishes it. Amount and account default to the bill\'s own.',
+    'Record a bill (or regular income) as paid or received, the way the app\'s "Mark paid" does: it saves the entry and moves the bill to its next due date. A card payment records a transfer from the paying account to the card. A bill with payments_left counts down, and the last payment finishes it. Amount and account default to the bill\'s own. With "entry", an entry already recorded becomes the payment instead of a new one.',
   inputSchema: obj({
     bill: S('The bill\'s id (from list_bills) or its exact title.'),
     account: S('Account it was paid from (default: the bill\'s account).'),
     amount: N('Amount actually paid, if different this time.'),
     date: DATE('When it was paid (default today).'),
     history_only: HISTORY_ONLY,
+    entry: S('An entry already recorded that was this payment (its id from list_entries). It is linked to the bill instead of a new entry being saved, and the bill moves on the same way. Leave out account, amount, date and history_only with it.'),
   }, ['bill']),
   readOnly: false,
   async run(a, { db, today }) {
@@ -969,23 +989,34 @@ const payBill: Tool = {
         ? `"${bill.title}" is fully paid. If more payments came up, give it payments_left with update_bill first.`
         : `"${bill.title}" is paused; resume it with update_bill (paused: false) first.`)
     }
-    const card = bill.kind === 'transfer'
-    const ref = text(a, 'account')
-    const account = ref ? pickAccount(d, ref) : d.accounts.find((x) => x.id === bill.account_id) ?? d.accounts.find((x) => !x.archived && x.id !== bill.to_account_id)
-    if (!account) throw new ToolError('Add an account first (add_account), so Manna knows where the money came from.')
-    if (card && (!bill.to_account_id || bill.to_account_id === account.id)) throw new ToolError('A card payment needs a card (to_card on update_bill) and a different account to pay from.')
-    const saved = await db.insert('transactions', {
-      kind: bill.kind,
-      amount: money(a, 'amount') ?? bill.amount,
-      occurred_on: day(a, 'date', today)!,
-      account_id: account.id,
-      to_account_id: card ? bill.to_account_id! : null,
-      category_id: card ? null : bill.category_id,
-      debt_id: null,
-      recurring_id: bill.id,
-      note: bill.title,
-      ...historyRow(a),
-    })
+    let saved: Tx
+    const entryId = text(a, 'entry')
+    if (entryId) {
+      if (['account', 'amount', 'date', 'history_only'].some((k) => a[k] != null)) throw new ToolError('With "entry", leave out account, amount, date and history_only: the entry already has them (change them with update_entry).')
+      const t = d.transactions.find((x) => x.id === entryId)
+      if (!t) throw new ToolError('No entry with that id. Find it with list_entries.')
+      if (t.recurring_id) throw new ToolError(`That entry is already a payment of "${names(d).bill.get(t.recurring_id) ?? 'another bill'}".`)
+      billFits(bill, t)
+      saved = await db.update('transactions', t.id, { recurring_id: bill.id, ...(!t.note && { note: bill.title }) })
+    } else {
+      const card = bill.kind === 'transfer'
+      const ref = text(a, 'account')
+      const account = ref ? pickAccount(d, ref) : d.accounts.find((x) => x.id === bill.account_id) ?? d.accounts.find((x) => !x.archived && x.id !== bill.to_account_id)
+      if (!account) throw new ToolError('Add an account first (add_account), so Manna knows where the money came from.')
+      if (card && (!bill.to_account_id || bill.to_account_id === account.id)) throw new ToolError('A card payment needs a card (to_card on update_bill) and a different account to pay from.')
+      saved = await db.insert('transactions', {
+        kind: bill.kind,
+        amount: money(a, 'amount') ?? bill.amount,
+        occurred_on: day(a, 'date', today)!,
+        account_id: account.id,
+        to_account_id: card ? bill.to_account_id! : null,
+        category_id: card ? null : bill.category_id,
+        debt_id: null,
+        recurring_id: bill.id,
+        note: bill.title,
+        ...historyRow(a),
+      })
+    }
     const next = nextDue(bill)
     const left = bill.payments_left == null ? null : Math.max(0, bill.payments_left - 1)
     await db.update('recurring', bill.id, { next_due: next, ...(left != null && { payments_left: left }), ...(left === 0 && { active: false }) })
