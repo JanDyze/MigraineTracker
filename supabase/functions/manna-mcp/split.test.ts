@@ -16,6 +16,11 @@ describe('the rules', () => {
 })
 
 describe('add_entry with split, paid by me', () => {
+  it('keeps an IOU title within 80 characters when the note is long', async () => {
+    const { call, data } = fakeDb(people(baseData()))
+    await call('add_entry', split({ note: 'x'.repeat(120) }))
+    for (const x of data.debts as Debt[]) expect(x.title.length).toBeLessThanOrEqual(80)
+  })
   it('saves my share, an IOU and a money row for each person', async () => {
     const { call, data } = fakeDb(people(baseData()))
     const r = await call('add_entry', split())

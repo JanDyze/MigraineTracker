@@ -121,7 +121,7 @@ async function saveParts(
     return r.id
   }
   const catName = d.categories.find((c) => c.id === base.category_id)?.name
-  const title = (base.note ?? '').trim() || catName || 'Split'
+  const title = ((base.note ?? '').trim() || catName || 'Split').slice(0, 80).trim()
   const { amount: total, ...rest } = base
   void total
 
