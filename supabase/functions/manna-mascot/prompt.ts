@@ -12,7 +12,7 @@ export type Context = {
   month?: { month: string; income: number; spent: number; given: number; budget: number; left: number; perDay: number }
   budgets?: { category_id: string; amount: number; spent: number }[]
   goals?: { id: string; name: string; target: number; saved: number; target_on: string | null }[]
-  loans?: { id: string; person: string; direction: 'owed_to_me' | 'i_owe'; kind?: 'loan' | 'split'; entry?: string; title: string; left: number; due_on: string | null }[]
+  loans?: { id: string; person: string; direction: 'owed_to_me' | 'i_owe'; kind?: 'loan' | 'split'; entry?: { label: string; date: string }; title: string; left: number; due_on: string | null }[]
   tithe?: { due: number; given: number; left: number }
   people: { name: string }[]
   places: { name: string }[]
@@ -192,7 +192,7 @@ Savings goals:
 ${(c.goals ?? []).map((g) => `- ${g.id}: ${g.name}, ₱${g.saved} of ₱${g.target}${g.target_on ? ` by ${g.target_on}` : ''}`).join('\n') || 'none yet'}
 
 Open loans and IOUs (kind: loan is money lent or borrowed; split is an IOU from a shared expense, with entry saying what it was for):
-${(c.loans ?? []).map((l) => `- ${l.id}: ${l.person}, ${l.direction === 'owed_to_me' ? 'owes them' : 'they owe'} ₱${l.left} ("${l.title}")${l.kind === 'split' ? ` [IOU from a split${l.entry ? `: ${l.entry}` : ''}]` : l.kind === 'loan' ? ' [loan]' : ''}${l.due_on ? `, due ${l.due_on}` : ''}`).join('\n') || 'none'}
+${(c.loans ?? []).map((l) => `- ${l.id}: ${l.person}, ${l.direction === 'owed_to_me' ? 'owes them' : 'they owe'} ₱${l.left} ("${l.title}")${l.kind === 'split' ? ` [IOU from a split${l.entry ? `: ${l.entry.label} · ${l.entry.date}` : ''}]` : l.kind === 'loan' ? ' [loan]' : ''}${l.due_on ? `, due ${l.due_on}` : ''}`).join('\n') || 'none'}
 
 Categories:
 ${list(c.categories)}

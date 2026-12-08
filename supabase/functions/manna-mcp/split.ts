@@ -135,7 +135,7 @@ async function saveParts(
         kind: base.kind ?? 'expense',
         amount: s.myShare,
         person_id: ids[0],
-        with_people: ids.length > 1 ? ids.slice(1) : null,
+        with_people: ids.length > 1 ? ids.slice(1) : [],
       } as Partial<Tx>)
       entryId = tx.id
       out.expense = tx
@@ -176,7 +176,7 @@ async function saveParts(
     kind: base.kind ?? 'expense',
     amount: s.myShare,
     person_id: payer,
-    with_people: null,
+    with_people: [],
     affects_balance: false,
   } as Partial<Tx>)
   out.expense = tx
@@ -256,6 +256,11 @@ export async function letGo(db: Db, original: Debt, as: 'expense' | 'giving', to
     } as Partial<Tx>)
   }
   const note = [debt.note, 'Let go'].filter(Boolean).join(' · ')
-  const closed = await db.update('debts', debt.id, { closed_at: new Date().toISOString(), note })
-  return { debt: closed, entry }
+  try {
+    const closed = await db.update('debts', debt.id, { closed_at: new Date().toISOString(), note })
+    return { debt: closed, entry }
+  } catch (err) {
+    if (entry) await db.remove('transactions', entry.id).catch(() => {})
+    throw err
+  }
 }

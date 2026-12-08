@@ -973,6 +973,11 @@ function entryPatch(a: Args, d: Data): { t: Tx; patch: Partial<Tx>; parties: Par
     if (iousOf(t.id, d.debts).length) throw new ToolError("Change a split's shares in the app, or delete it and add it again (delete_entry, then add_entry with split).")
     patch.amount = amount
   }
+  const isSplitEntry = iousOf(t.id, d.debts).length > 0
+  if (isSplitEntry) {
+    if (a.kind !== undefined && a.kind !== t.kind) throw new ToolError("A split can't change kind.")
+    if (flag(a, 'history_only') != null) throw new ToolError("A split can't become history-only.")
+  }
   const date = day(a, 'date')
   if (date) patch.occurred_on = date
   // moved to another day: it joins that day's top until it's arranged there, as in the app
@@ -1036,14 +1041,22 @@ async function resolveParties(d: Data, db: Db, parties: PartyRefs, patch: Partia
   return added
 }
 
-/** A split's IOUs lent money out of the account it was paid from: when the entry's account changes, those money rows follow. */
+/**
+ * A split's IOUs lent money out of the account it was paid from: when the entry's account or day changes, the opening
+ * rows of the IOUs owed to me follow (never a repayment, and nothing for an "I owe" split), and the IOUs start on the new day.
+ */
 async function moveSplitRows(db: Db, d: Data, t: Tx, patch: Partial<Tx>): Promise<void> {
-  if (!patch.account_id || patch.account_id === t.account_id) return
-  const ids = new Set(iousOf(t.id, d.debts).map((x) => x.id))
+  const acct = patch.account_id && patch.account_id !== t.account_id ? patch.account_id : undefined
+  const on = patch.occurred_on && patch.occurred_on !== t.occurred_on ? patch.occurred_on : undefined
+  if (!acct && !on) return
+  const owed = iousOf(t.id, d.debts).filter((x) => x.direction === 'owed_to_me')
+  const ids = new Set(owed.map((x) => x.id))
+  if (on) for (const x of iousOf(t.id, d.debts)) await db.update('debts', x.id, { started_on: on })
   for (const row of d.transactions) {
     if (row.kind !== 'debt_out' || !row.debt_id || !ids.has(row.debt_id)) continue
-    await db.update('transactions', row.id, { account_id: patch.account_id })
-    row.account_id = patch.account_id
+    const move = { ...(acct && { account_id: acct }), ...(on && { occurred_on: on }) }
+    await db.update('transactions', row.id, move)
+    Object.assign(row, move)
   }
 }
 

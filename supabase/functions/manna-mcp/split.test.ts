@@ -40,7 +40,7 @@ describe('add_entry with split, paid by me', () => {
     await call('add_entry', split({ amount: 100.01, with_people: undefined }))
     const e = data.transactions.find((t) => t.kind === 'expense')!
     expect(e.amount).toBe(50.01)
-    expect(e.with_people ?? null).toBeNull()
+    expect(e.with_people).toEqual([])
     expect(data.debts[0].principal).toBe(50)
   })
 
@@ -114,6 +114,7 @@ describe('add_entry with split, paid by someone else', () => {
     expect(data.transactions).toHaveLength(1)
     expect(data.debts[0]).toMatchObject({ direction: 'i_owe', kind: 'split', entry_id: e.id, principal: 300, person_id: 'p-mike', title: 'Lunch' })
     expect(r.ious[0].status).toBe('to_settle')
+    expect(e.with_people).toEqual([])
   })
   it('takes my_share and refuses 0', async () => {
     const { call, data } = fakeDb(people(baseData()))
@@ -177,6 +178,15 @@ describe('resolve_iou', () => {
     expect(await fail(call('resolve_iou', { loan: id, action: 'let_go' }))).toBe('This one is already settled or let go.')
     expect(data.transactions).toHaveLength(rows)
     expect(data.transactions.filter((t) => t.affects_balance === false && t.kind === 'expense')).toHaveLength(1)
+  })
+
+  it('let_go removes the history entry when closing the IOU fails', async () => {
+    const { call, data, db } = await dinner()
+    const rows = data.transactions.length
+    db.update = async () => { throw new Error('boom') }
+    expect(await fail(call('resolve_iou', { loan: data.debts[0].id, action: 'let_go' }))).toMatch(/boom/)
+    expect(data.transactions).toHaveLength(rows)
+    expect(data.debts[0].closed_at).toBeFalsy()
   })
 
   it('let_go as giving uses no category', async () => {
@@ -255,5 +265,38 @@ describe('update_entry on a split', () => {
     const { call } = fakeDb(d)
     const r = await call('update_entry', { id: 't1', amount: 120 })
     expect(r.after.amount).toBe(120)
+  })
+})
+
+describe('update_entry on a split keeps the rows in step', () => {
+  it('moves only the opening rows of owed IOUs with the account, never a repayment', async () => {
+    const { call, data, entryId } = await dinner()
+    await call('record_loan_payment', { loan: data.debts[0].id, amount: 100, account: 'Wallet' })
+    await call('update_entry', { id: entryId, account: 'GCash' })
+    expect(data.transactions.filter((t) => t.kind === 'debt_out').map((t) => t.account_id)).toEqual([ACC.gcash, ACC.gcash])
+    expect(data.transactions.find((t) => t.kind === 'debt_in')?.account_id).toBe(ACC.wallet)
+  })
+  it("leaves an i_owe split's repayment where it was paid from", async () => {
+    const f = fakeDb(people(baseData()))
+    const r = await f.call('add_entry', { kind: 'expense', amount: 300, category: 'Food', note: 'Lunch', split: { paid_by: 'Mike' } })
+    await f.call('record_loan_payment', { loan: f.data.debts[0].id, amount: 300, account: 'Wallet' })
+    await f.call('update_entry', { id: r.recorded.id, account: 'GCash' })
+    expect(f.data.transactions.find((t) => t.debt_id)!.account_id).toBe(ACC.wallet)
+  })
+  it('refuses history_only and a kind change on a split', async () => {
+    const { call, entryId } = await dinner()
+    expect(await fail(call('update_entry', { id: entryId, history_only: true }))).toBe("A split can't become history-only.")
+    expect(await fail(call('update_entry', { id: entryId, history_only: false }))).toBe("A split can't become history-only.")
+    expect(await fail(call('update_entries', { changes: [{ id: entryId, history_only: true }] }))).toMatch(/A split can't become history-only/)
+    expect(await fail(call('update_entry', { id: entryId, kind: 'income' }))).toBe("A split can't change kind.")
+  })
+  it("moves the IOUs' started_on and their opening rows' day with the date", async () => {
+    const { call, data, entryId } = await dinner()
+    await call('update_entry', { id: entryId, date: '2026-12-05' })
+    expect(data.debts.map((x) => (x as Debt).started_on)).toEqual(['2026-12-05', '2026-12-05'])
+    expect(data.transactions.filter((t) => t.kind === 'debt_out').map((t) => t.occurred_on)).toEqual(['2026-12-05', '2026-12-05'])
+    await call('update_entries', { changes: [{ id: entryId, date: '2026-12-02' }] })
+    expect(data.debts.map((x) => (x as Debt).started_on)).toEqual(['2026-12-02', '2026-12-02'])
+    expect(data.transactions.filter((t) => t.kind === 'debt_out').map((t) => t.occurred_on)).toEqual(['2026-12-02', '2026-12-02'])
   })
 })
