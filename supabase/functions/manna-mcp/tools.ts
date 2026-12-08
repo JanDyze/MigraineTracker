@@ -171,8 +171,9 @@ export function entryView(t: Tx, n: Names) {
     // where and who (Activity → Insights ranks these), and the breakdown into items
     ...(t.place_id && { place: n.place.get(t.place_id) ?? null }),
     ...(t.person_id && { person: n.person.get(t.person_id) ?? null }),
+    ...(t.with_people?.length && { with_people: t.with_people.map((id) => n.person.get(id) ?? null) }),
     ...(t.items?.length && {
-      items: t.items.map((i) => ({ name: i.name, amount: i.amount, ...(i.category_id && { category: n.category.get(i.category_id) ?? null }) })),
+      items: t.items.map((i) => ({ name: i.name, ...(i.amount != null && { amount: i.amount }), ...(i.qty && { qty: i.qty }), ...(i.category_id && { category: n.category.get(i.category_id) ?? null }) })),
     }),
     note: t.note,
     ...(t.details && { details: t.details }),
@@ -186,7 +187,7 @@ export function entryView(t: Tx, n: Names) {
 /** Database column -> the argument name Claude knows, for update_entries results. */
 const CHANGED_NAME: Record<string, string> = {
   occurred_on: 'date', account_id: 'account', to_account_id: 'to_account', category_id: 'category', place_id: 'place',
-  person_id: 'person', recurring_id: 'bill', affects_balance: 'history_only',
+  person_id: 'person', with_people: 'with_people', recurring_id: 'bill', affects_balance: 'history_only',
 }
 
 /** An entry in a few fields, for long reviews (list_entries compact). A loan entry's person is the loan's. */
@@ -202,6 +203,7 @@ export function compactView(t: Tx, n: Names) {
     ...(t.category_id && { category: n.category.get(t.category_id) ?? null }),
     ...(t.place_id && { place: n.place.get(t.place_id) ?? null }),
     ...(person && { person: n.person.get(person) ?? null }),
+    ...(t.with_people?.length && { with_people: t.with_people.map((id) => n.person.get(id) ?? null) }),
     ...(t.recurring_id && { bill: n.bill.get(t.recurring_id) ?? null }),
   }
 }
@@ -300,11 +302,31 @@ export const HAS_PARTIES: readonly Tx['kind'][] = ['expense', 'income', 'giving'
 
 export const PLACE_ARG = S('Where it was spent or came from: a store or establishment, like "SM Supermarket" or "Jollibee". A known place by name or id; a new name is added to their places.', { maxLength: 80 })
 export const PERSON_ARG = S('Who it was spent on, sent to, given to or received from. A known person by name or id; a new name is added to their people.', { maxLength: 60 })
+export const WITH_PEOPLE_ARG = {
+  type: 'array',
+  items: { type: 'string', maxLength: 60 },
+  maxItems: 10,
+  description: 'Other people it was spent with or for, besides person (names or ids; a new name is added to their people). "Dinner with Mike and MJ": person "Mike", with_people ["MJ"]. Replaces the list; [] clears it.',
+}
+
+/** with_people from an argument: names or ids, checked. undefined = not given; null or [] = none. */
+export function peopleArg(a: Args): string[] | null {
+  const v = a.with_people
+  if (v === undefined) return null
+  if (v === null) return []
+  if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) throw new ToolError('"with_people" should be a list of names, like ["MJ"].')
+  if (v.length > 10) throw new ToolError('At most 10 other people.')
+  return (v as string[]).map((x) => x.trim()).filter(Boolean).map((x) => {
+    if (x.length > 60) throw new ToolError(`"${x.slice(0, 20)}…" is too long for a name (60 characters at most).`)
+    return x
+  })
+}
+
 export const ITEMS_ARG = {
   type: 'array',
   maxItems: 40,
-  description: 'The total broken down into items, like [{"name": "Graham nests x13", "amount": 390}]. They add up to at most the amount; the rest counts under the entry\'s category. An item\'s category (same kind as the entry) is only needed when it differs from the entry\'s.',
-  items: obj({ name: S('What it was.', { maxLength: 80 }), amount: N('Pesos, more than zero.'), category: S('Optional: a category of the same kind, when different from the entry\'s.') }, ['name', 'amount']),
+  description: 'The total broken down into items, like [{"name": "Graham nests", "qty": 13, "amount": 390}]. An item can be without a price ("Utensils"), which only says what was bought. Priced items add up to at most the amount; the rest counts under the entry\'s category. An item\'s category (same kind as the entry) is only needed when it differs from the entry\'s.',
+  items: obj({ name: S('What it was.', { maxLength: 80 }), amount: N('Pesos, more than zero. Leave it out when there\'s no price.'), qty: N('How many, a whole number (optional).'), category: S('Optional: a category of the same kind, when different from the entry\'s.') }, ['name']),
 }
 
 /**
@@ -337,10 +359,12 @@ export function itemsArg(a: Args, d: Data, kind: Tx['kind']): TxItem[] | null {
     if (!raw || typeof raw !== 'object') throw new ToolError(`Item ${i + 1} should be {"name", "amount"}.`)
     const it = raw as Args
     const name = text(it, 'name', { required: true, max: 80 })!
-    const amount = money(it, 'amount', { required: true })!
+    const amount = money(it, 'amount')
+    const q = it.qty
+    if (q != null && (typeof q !== 'number' || !Number.isInteger(q) || q < 1 || q > 999)) throw new ToolError(`Item ${i + 1}: "qty" should be a whole number from 1 to 999.`)
     const ref = text(it, 'category')
     const category_id = ref ? pickCategory(d, ref, kind as CategoryKind).id : null
-    return { name, amount, category_id }
+    return { name, amount, ...(q != null && { qty: q as number }), category_id }
   })
 }
 
@@ -369,8 +393,20 @@ export function pictureArg(a: Args, d: Data): string | null | undefined {
   throw new ToolError('"picture" should look like icon:icedcoffee, brand:jollibee or gallery:<id from list_gallery>.')
 }
 
+/** The people named, looked up or added, as ids: each once, never the entry's first person. */
+async function withPeopleIds(d: Data, db: Db, refs: string[], first: string | null | undefined, made: Map<string, string>, added: string[]): Promise<string[]> {
+  const ids: string[] = []
+  for (const ref of refs) {
+    const p = await partyFor(d, db, 'person', ref, made)
+    if (!p) continue
+    if (p.added) added.push(`person "${p.name}"`)
+    if (p.id !== first && !ids.includes(p.id)) ids.push(p.id)
+  }
+  return ids
+}
+
 export function itemsFit(items: TxItem[], amount: number) {
-  const sum = round2(items.reduce((s, i) => s + i.amount, 0))
+  const sum = round2(items.reduce((s, i) => s + (i.amount ?? 0), 0))
   if (sum > amount + 0.004) throw new ToolError(`The items add up to ${sum}, more than the entry's ${amount}. Fix an item or the amount.`)
 }
 
@@ -474,7 +510,7 @@ const listEntries: Tool = {
     account: S('Account name or id (matches money leaving or arriving).'),
     category: S('Category name or id.'),
     place: S('Place name or id (part of a name works).'),
-    person: S('Person on the entry (spent on, sent to, received from) or in its loan; name or id, part of a name works.'),
+    person: S('Person on the entry (spent on, sent to, received from, or anyone else it was with) or in its loan; name or id, part of a name works.'),
     item: S('Words in a broken-down item\'s name, like "graham".'),
     untagged: S('Only spending, income and giving with no place (or no person) yet.', { enum: ['place', 'person'] }),
     search: S('Words to look for in the note, details, category, account, place, person, items or bill.'),
@@ -515,7 +551,7 @@ const listEntries: Tool = {
       .filter((t) => {
         if (!person) return true
         const loan = t.debt_id ? n.debt.get(t.debt_id) : undefined
-        return like(t.person_id, n.person, person) || like(loan?.person_id, n.person, person)
+        return like(t.person_id, n.person, person) || (t.with_people ?? []).some((id) => like(id, n.person, person)) || like(loan?.person_id, n.person, person)
       })
       .filter((t) => !place || like(t.place_id, n.place, place))
       .filter((t) => !item || (t.items ?? []).some((i) => i.name.toLowerCase().includes(item)))
@@ -525,7 +561,7 @@ const listEntries: Tool = {
         const loan = t.debt_id ? n.debt.get(t.debt_id) : undefined
         const hay = [t.note, t.details, t.category_id && n.category.get(t.category_id), n.account.get(t.account_id), t.to_account_id && n.account.get(t.to_account_id),
           loan?.title, loan && n.person.get(loan.person_id), t.recurring_id && n.bill.get(t.recurring_id),
-          t.place_id && n.place.get(t.place_id), t.person_id && n.person.get(t.person_id), ...(t.items ?? []).map((i) => i.name)].filter(Boolean).join(' ').toLowerCase()
+          t.place_id && n.place.get(t.place_id), t.person_id && n.person.get(t.person_id), ...(t.with_people ?? []).map((id) => n.person.get(id)), ...(t.items ?? []).map((i) => i.name)].filter(Boolean).join(' ').toLowerCase()
         return hay.includes(words)
       })
       .sort((x, y) => y.occurred_on.localeCompare(x.occurred_on) || withinDay(x, y))
@@ -695,7 +731,7 @@ const addEntry: Tool = {
   name: 'add_entry',
   title: 'Record an entry',
   description:
-    'Record money spent (expense), received (income), given to church or others (giving: tithes, offerings, missions, help), or moved between the person\'s own accounts (transfer). For loans use record_loan, for a bill use pay_bill. Account and category take a name or an id (see get_setup). Spending, income and giving can also name the place (store) and person, and break the total into items: these feed Activity → Insights. A fee charged with it (a Wise transfer fee, a service fee) goes in "fee" and is saved as its own expense from the same account. For past entries the balances already include, set history_only. Returns exactly what was saved.',
+    'Record money spent (expense), received (income), given to church or others (giving: tithes, offerings, missions, help), or moved between the person\'s own accounts (transfer). For loans use record_loan, for a bill use pay_bill. Account and category take a name or an id (see get_setup). Spending, income and giving can also name the place (store) and person (and anyone else it was with, in with_people), and break the total into items: these feed Activity → Insights. A fee charged with it (a Wise transfer fee, a service fee) goes in "fee" and is saved as its own expense from the same account. For past entries the balances already include, set history_only. Returns exactly what was saved.',
   inputSchema: obj({
     kind: S('What happened.', { enum: ['expense', 'income', 'giving', 'transfer'] }),
     amount: N('Pesos, more than zero.'),
@@ -707,6 +743,7 @@ const addEntry: Tool = {
     details: S('Optional longer context to keep with it (who it was split with, why, what to remember), only when they gave some.', { maxLength: 2000 }),
     place: PLACE_ARG,
     person: PERSON_ARG,
+    with_people: WITH_PEOPLE_ARG,
     items: ITEMS_ARG,
     fee: N('A fee charged with it, in pesos (e.g. the Wise or InstaPay fee on a transfer): saved as a separate expense from the same account on the same day.'),
     picture: PICTURE_ARG,
@@ -737,13 +774,19 @@ const addEntry: Tool = {
     const placeRef = text(a, 'place', { max: 80 })
     const personRef = text(a, 'person', { max: 60 })
     const items = itemsArg(a, d, kind)
-    if (kind === 'transfer' && (placeRef || personRef || items?.length)) throw new ToolError('A transfer between their own accounts has no place, person or items.')
+    const others = peopleArg(a)
+    if (kind === 'transfer' && (placeRef || personRef || items?.length || others?.length)) throw new ToolError('A transfer between their own accounts has no place, person or items.')
     if (items?.length) (itemsFit(items, amount), (row.items = items))
     const made = new Map<string, string>()
     const place = await partyFor(d, db, 'place', placeRef, made)
     const person = await partyFor(d, db, 'person', personRef, made)
     if (place) row.place_id = place.id
     if (person) row.person_id = person.id
+    const addedNames = [place?.added && `place "${place.name}"`, person?.added && `person "${person.name}"`].filter(Boolean) as string[]
+    if (others?.length) {
+      const ids = await withPeopleIds(d, db, others, person?.id ?? null, made, addedNames)
+      if (ids.length) row.with_people = ids
+    }
     const feeAmount = money(a, 'fee')
     const saved = await db.insert('transactions', row)
     const fee = feeAmount ? await db.insert('transactions', feeRow(d, saved, feeAmount, cat?.name)) : null
@@ -752,7 +795,7 @@ const addEntry: Tool = {
     return {
       recorded: entryView(saved, names(d)),
       ...(fee && { fee: entryView(fee, names(d)) }),
-      ...((place?.added || person?.added) && { added: [place?.added && `place "${place.name}"`, person?.added && `person "${person.name}"`].filter(Boolean) }),
+      ...(addedNames.length && { added: addedNames }),
       ...(saved.affects_balance === false ? { history_only: 'counted in totals; balances unchanged', balance_now: balance } : { balance_after: balance }),
     }
   },
@@ -779,12 +822,13 @@ const ENTRY_FIELDS = {
   picture: PICTURE_ARG,
   place: { ...PLACE_ARG, description: `${PLACE_ARG.description} An empty string clears it.` },
   person: { ...PERSON_ARG, description: `${PERSON_ARG.description} An empty string clears it.` },
+  with_people: WITH_PEOPLE_ARG,
   items: { ...ITEMS_ARG, type: ['array', 'null'], description: `${ITEMS_ARG.description} Replaces the whole breakdown; [] or null clears it.` },
   history_only: HISTORY_ONLY,
   bill: S('The bill this entry paid (its id from list_bills, or its exact title). This only links it, for past payments: the bill\'s schedule doesn\'t move (pay_bill with "entry" moves it). An empty string unlinks it.'),
 }
 
-type PartyRefs = { place?: string | null; person?: string | null }
+type PartyRefs = { place?: string | null; person?: string | null; with_people?: string[] }
 
 /**
  * Everything update_entry checks, without writing anything: the entry, its patch, and the place and person names
@@ -830,28 +874,34 @@ function entryPatch(a: Args, d: Data): { t: Tx; patch: Partial<Tx>; parties: Par
     }
   }
   // where, who and the breakdown
-  const wantsParties = a.place !== undefined || a.person !== undefined || a.items !== undefined
+  const wantsParties = a.place !== undefined || a.person !== undefined || a.with_people !== undefined || a.items !== undefined
   if (wantsParties && !HAS_PARTIES.includes(t.kind)) throw new ToolError(`A ${KIND_LABEL[t.kind]} has no place, person or items; only spending, income and giving do.`)
   const parties: PartyRefs = {}
   for (const kind of ['place', 'person'] as const) {
     if (a[kind] !== undefined) parties[kind] = text(a, kind, { max: kind === 'place' ? 80 : 60 })
   }
+  const others = peopleArg(a)
+  if (others) parties.with_people = others
   const items = itemsArg(a, d, t.kind)
   if (items) patch.items = items.length ? items : null
   const finalItems = patch.items !== undefined ? patch.items : t.items
   if (finalItems?.length && ('amount' in patch || 'items' in patch)) itemsFit(finalItems, patch.amount ?? t.amount)
-  if (!Object.keys(patch).length && !Object.keys(parties).length) throw new ToolError('Nothing to change: give at least one of amount, date, account, to_account, category, note, details, picture, place, person, items, history_only or bill.')
+  if (!Object.keys(patch).length && !Object.keys(parties).length) throw new ToolError('Nothing to change: give at least one of amount, date, account, to_account, category, note, details, picture, place, person, with_people, items, history_only or bill.')
   return { t, patch, parties }
 }
 
 /** Looks up (or adds) the named place and person and puts them in the patch. Returns what it added. */
-async function resolveParties(d: Data, db: Db, parties: PartyRefs, patch: Partial<Tx>, made: Map<string, string>): Promise<string[]> {
+async function resolveParties(d: Data, db: Db, parties: PartyRefs, patch: Partial<Tx>, made: Map<string, string>, t?: Tx): Promise<string[]> {
   const added: string[] = []
   for (const kind of ['place', 'person'] as const) {
     if (!(kind in parties)) continue
     const p = await partyFor(d, db, kind, parties[kind] ?? null, made)
     patch[kind === 'place' ? 'place_id' : 'person_id'] = p?.id ?? null
     if (p?.added) added.push(`${kind} "${p.name}"`)
+  }
+  if (parties.with_people) {
+    const first = 'person_id' in patch ? patch.person_id : t?.person_id
+    patch.with_people = await withPeopleIds(d, db, parties.with_people, first, made, added)
   }
   return added
 }
@@ -866,7 +916,7 @@ const updateEntry: Tool = {
   async run(a, { db }) {
     const d = await db.load()
     const { t, patch, parties } = entryPatch(a, d)
-    const added = await resolveParties(d, db, parties, patch, new Map())
+    const added = await resolveParties(d, db, parties, patch, new Map(), t)
     const saved = await db.update('transactions', t.id, patch)
     const n = names(d)
     return { before: entryView(t, n), after: entryView(saved, n), ...(added.length && { added }), ...balancesAfter(d, t, saved, patch, n) }
@@ -902,7 +952,7 @@ const updateEntries: Tool = {
     })
     const made = new Map<string, string>()
     const added: string[] = []
-    for (const p of planned) added.push(...(await resolveParties(d, db, p.parties, p.patch, made)))
+    for (const p of planned) added.push(...(await resolveParties(d, db, p.parties, p.patch, made, p.t)))
     const results: { id: string; changed: string[] }[] = []
     let written = 0
     for (const { t, patch } of planned) {

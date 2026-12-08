@@ -24,8 +24,8 @@ export type Person = { id: string; name: string; note: string | null; photo_path
 export type Place = { id: string; name: string; note: string | null; photo_path?: string | null; picture?: string | null }
 /** One of their own photos, kept to use as a picture (migration 20261202000000). */
 export type GalleryImage = { id: string; path: string; label: string | null; created_at?: string }
-/** One line of a broken-down total; items add up to at most the entry's amount. */
-export type TxItem = { name: string; amount: number; category_id: string | null; picture?: string | null }
+/** One line of a broken-down total. amount null = no price (it only says what was bought); priced items add up to at most the entry's amount. */
+export type TxItem = { name: string; amount: number | null; qty?: number | null; category_id: string | null; picture?: string | null }
 export type Debt = {
   id: string; person_id: string; direction: Direction; title: string; principal: number
   started_on: string; due_on: string | null; note: string | null; closed_at: string | null
@@ -50,6 +50,8 @@ export type Tx = {
   picture?: string | null
   /** who and where (migration 20261130000000), and the total broken down into items */
   person_id?: string | null; place_id?: string | null
+  /** people besides person_id it was spent with or for (migration 20261208000000) */
+  with_people?: string[] | null
   items?: TxItem[] | null
   /** false = history only: counted in totals, budgets and the tithe, but not in account balances */
   affects_balance?: boolean
@@ -94,7 +96,7 @@ const MONEY = ['opening_balance', 'amount', 'principal', 'target', 'tithe_percen
 export function clean<T>(row: T): T {
   const r = { ...(row as Record<string, unknown>) }
   for (const k of MONEY) if (k in r && r[k] != null) r[k] = Number(r[k])
-  if (Array.isArray(r.items)) r.items = (r.items as { amount: unknown }[]).map((i) => ({ ...i, amount: Number(i.amount) }))
+  if (Array.isArray(r.items)) r.items = (r.items as { amount: unknown }[]).map((i) => ({ ...i, amount: i.amount == null ? null : Number(i.amount) }))
   return r as T
 }
 
@@ -212,6 +214,7 @@ export function categoryShares(t: Pick<Tx, 'amount' | 'category_id' | 'items'>):
   const out = new Map<string, number>()
   let itemized = 0
   for (const i of t.items ?? []) {
+    if (i.amount == null) continue
     const cat = i.category_id ?? t.category_id
     itemized += Number(i.amount)
     if (cat) out.set(cat, (out.get(cat) ?? 0) + Number(i.amount))

@@ -475,7 +475,7 @@ const BILL_FIELDS = {
 const addBill: Tool = {
   name: 'add_bill',
   title: 'Add a bill or regular income',
-  description: 'A recurring bill (rent, utilities, subscriptions, loans to a bank), regular income (salary), regular giving, or a card payment: kind "transfer" pays a credit card or pay-later account (Atome, SPayLater) from "account" to "to_card", so the purchases on the card aren\'t counted as spending twice. Give payments_left for something that ends; payments_left 0 adds one that is already fully paid, kept as history. It shows in Plan → Bills and reminds before it\'s due; pay_bill records each payment.',
+  description: 'A recurring bill (rent, utilities, subscriptions, loans to a bank), regular income (salary), regular giving, or a card payment: kind "transfer" pays a credit card or pay-later account (Atome, SPayLater) from "account" to "to_card", so the purchases on the card aren\'t counted as spending twice. Give payments_left for something that ends (installments on a motorbike, a gadget or a bank loan go under the "Loan payments" category by default); payments_left 0 adds one that is already fully paid, kept as history. It shows in Plan → Bills and reminds before it\'s due; pay_bill records each payment.',
   inputSchema: obj({ kind: S('Expense (a bill), income, giving, or transfer (a card payment) (default expense).', { enum: [...BILL_KINDS] }), ...BILL_FIELDS }, ['title', 'amount', 'next_due']),
   readOnly: false,
   async run(a, { db, today }) {
@@ -486,6 +486,8 @@ const addBill: Tool = {
     checkCard(row)
     // already fully paid: kept as history, never reminds
     if (row.payments_left === 0) row.active = false
+    // installments go under Loan payments when they have it
+    if (!row.category_id && kind === 'expense' && row.payments_left != null) row.category_id = d.categories.find((c) => c.kind === 'expense' && !c.archived && lower(c.name) === 'loan payments')?.id ?? null
     if (!row.category_id && kind !== 'transfer') row.category_id = d.categories.find((c) => c.kind === kind && !c.archived && lower(c.name) === (kind === 'expense' ? 'bills' : kind === 'income' ? 'salary' : 'tithe'))?.id ?? null
     const saved = await db.insert('recurring', row)
     return {
@@ -600,7 +602,7 @@ const deletePerson: Tool = {
     const loans = d.debts.filter((x) => x.person_id === p.id)
     if (loans.length) throw new ToolError(`${p.name} still has ${loans.length} loan${loans.length === 1 ? '' : 's'} (${loans.map((x) => x.title).join(', ')}). Delete those with delete_loan first.`)
     await db.remove('people', p.id)
-    const named = d.transactions.filter((t) => t.person_id === p.id).length
+    const named = d.transactions.filter((t) => t.person_id === p.id || (t.with_people ?? []).includes(p.id)).length
     return { deleted: p.name, ...(named && { entries_unnamed: named }) }
   },
 }

@@ -6,14 +6,14 @@ import { type Ctx, TOOLS as EVERYDAY, ToolError } from './tools.ts'
 
 const TOOLS = [...EVERYDAY, ...MANAGE_TOOLS]
 
-export const SERVER = { name: 'manna', title: 'Manna', version: '0.4.0' }
+export const SERVER = { name: 'manna', title: 'Manna', version: '0.5.0' }
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
 
 export const INSTRUCTIONS = `These tools read and record one person's Manna: a money journal kept as a faithful steward (Philippine pesos).
 
 Vocabulary, because it is not always the obvious one:
 - An entry is any movement of money. Its kind is expense (spending), income, giving (tithes, offerings, missions, helping others; counted apart from spending), transfer (between their own accounts, which changes no totals), or loan money out/in.
-- Spending, income and giving can name a place (the store or establishment) and a person (who it was spent on, sent to, given to or received from), and break the total into items ("Graham nests x13"). Activity → Insights ranks places, people and items from these, so an entry with none of them doesn't show there. list_entries shows them (with compact: true, a short line each, without items, and up to 500, for long reviews); add_entry and update_entry set them; update_entries makes different changes to many entries in one call (up to 100); tag_entries sets the same place or person on many entries at once.
+- Spending, income and giving can name a place (the store or establishment), a person (who it was spent on, sent to, given to or received from) and others it was with (with_people: "dinner with Mike and MJ" is person Mike, with_people [MJ]), and break the total into items ("Graham nests", qty 13). An item can be without a price ("Utensils"); only priced items count toward the total. Activity → Insights ranks places, people and items from these, so an entry with none of them doesn't show there. list_entries shows them (with compact: true, a short line each, without items, and up to 500, for long reviews); add_entry and update_entry set them; update_entries makes different changes to many entries in one call (up to 100); tag_entries sets the same place or person on many entries at once.
 - An entry can have its own picture (shown in the app's lists instead of the store's or the icon): an icon, a store logo, or one of their photos from list_gallery. Photos can't be uploaded through these tools; they add them in the app or by sending them to KATY.
 - Accounts are where money sits: cash wallet, GCash/Maya, banks, credit cards (a negative balance is card debt), savings.
 - Budgets are a standing monthly limit per spending category. "Per day left" is what can still be spent each remaining day this month.

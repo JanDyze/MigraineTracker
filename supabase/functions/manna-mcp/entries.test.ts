@@ -83,3 +83,50 @@ describe('update_entries', () => {
     expect(r.balances_now).toEqual({ Wallet: 760 })
   })
 })
+
+describe('more than one person', () => {
+  it('add_entry saves the other people, adding new names once', async () => {
+    const { call, data } = fakeDb()
+    const r = await call('add_entry', { kind: 'expense', amount: 1500, account: 'Wallet', category: 'Food', person: 'Mike', with_people: ['MJ', 'mike'] })
+    const id = (name: string) => data.people.find((p) => p.name === name)!.id
+    expect(data.transactions[0]).toMatchObject({ person_id: id('Mike'), with_people: [id('MJ')] })
+    expect(r.recorded.with_people).toEqual(['MJ'])
+    expect(r.added).toEqual(['person "Mike"', 'person "MJ"'])
+  })
+  it('update_entries sets and clears them, and list_entries finds the entry by any of its people', async () => {
+    const d = baseData()
+    d.transactions.push(tx({ id: 't1', amount: 1500 }))
+    const { call, data } = fakeDb(d)
+    await call('update_entries', { changes: [{ id: 't1', person: 'Mike', with_people: ['MJ'] }] })
+    expect(data.transactions[0].with_people).toHaveLength(1)
+    const found = await call('list_entries', { person: 'MJ', compact: true })
+    expect(found.entries).toEqual([expect.objectContaining({ id: 't1', person: 'Mike', with_people: ['MJ'] })])
+    await call('update_entry', { id: 't1', with_people: [] })
+    expect(data.transactions[0].with_people).toEqual([])
+  })
+  it('update_entries counts clearing as a change', async () => {
+    const d = baseData()
+    d.people.push({ id: 'p1', name: 'MJ', note: null } as never)
+    d.transactions.push(tx({ id: 't1', with_people: ['p1'] }))
+    const { call, data } = fakeDb(d)
+    const r = await call('update_entries', { changes: [{ id: 't1', with_people: [] }] })
+    expect(r.changed).toBe(1)
+    expect(r.results[0].changed).toEqual(['with_people'])
+    expect(data.transactions[0].with_people).toEqual([])
+  })
+})
+
+describe('items without a price', () => {
+  it('saves a named item with no amount, with its quantity, and only priced items count', async () => {
+    const { call, data } = fakeDb()
+    const r = await call('add_entry', { kind: 'expense', amount: 100, account: 'Wallet', category: 'Food', items: [{ name: 'Utensils' }, { name: 'Coke', qty: 2, amount: 100 }] })
+    expect(data.transactions[0].items).toEqual([{ name: 'Utensils', amount: null, category_id: null }, { name: 'Coke', amount: 100, qty: 2, category_id: null }])
+    expect(r.recorded.items).toEqual([{ name: 'Utensils' }, { name: 'Coke', amount: 100, qty: 2 }])
+    const report = await call('spending_report')
+    expect(report.spent).toBe(100)
+  })
+  it('still refuses priced items that add up to more than the amount', async () => {
+    const { call } = fakeDb()
+    await expect(call('add_entry', { kind: 'expense', amount: 50, account: 'Wallet', items: [{ name: 'Utensils' }, { name: 'Coke', amount: 60 }] })).rejects.toThrow(/add up to 60/)
+  })
+})

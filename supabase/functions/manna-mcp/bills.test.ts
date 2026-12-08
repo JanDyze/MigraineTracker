@@ -93,3 +93,13 @@ describe('finished bills and skipping', () => {
     await expect(fakeDb(done).call('skip_bill', { bill: 'Meralco' })).rejects.toThrow(/fully paid/)
   })
 })
+
+describe('Loan payments', () => {
+  it('a new bill that ends goes under Loan payments when no category is given', async () => {
+    const d = baseData()
+    d.categories.push({ id: 'cat-loans', name: 'Loan payments', kind: 'expense', icon: 'coins', sort: 3, archived: false })
+    const { call, data } = fakeDb(d)
+    await call('add_bill', { title: 'Burgman', amount: 9000, next_due: '2026-12-15', payments_left: 3 })
+    expect(data.recurring.at(-1)!.category_id).toBe('cat-loans')
+  })
+})
