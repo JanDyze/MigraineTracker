@@ -6,7 +6,7 @@ import { type Ctx, TOOLS as EVERYDAY, ToolError } from './tools.ts'
 
 const TOOLS = [...EVERYDAY, ...MANAGE_TOOLS]
 
-export const SERVER = { name: 'manna', title: 'Manna', version: '0.5.0' }
+export const SERVER = { name: 'manna', title: 'Manna', version: '0.6.0' }
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
 
 export const INSTRUCTIONS = `These tools read and record one person's Manna: a money journal kept as a faithful steward (Philippine pesos).
@@ -19,6 +19,7 @@ Vocabulary, because it is not always the obvious one:
 - Budgets are a standing monthly limit per spending category. "Per day left" is what can still be spent each remaining day this month.
 - The tithe is a share (tithe_percent) of the month's income, or a set amount each month (tithe_fixed_amount) when they chose one; either way it is compared with giving in a "Tithe" category.
 - Loans go either way: "owed_to_me" when they lent it, "i_owe" when they borrowed it. What's left is the amount less repayments.
+- Splits and IOUs: when an expense is shared ("I paid ₱1,500 for dinner with Mike and MJ, we split it"), record it with add_entry and "split" instead of recording the whole total. Their own share is recorded as spending, and each person who owes them gets a short IOU, listed by list_loans with status "to_settle" (ordinary loans stay under "open"). When someone else paid ("Mike paid my lunch"), split with paid_by records their share as spending (history only) and an IOU they owe Mike. An IOU is paid back with record_loan_payment, made into an ordinary loan with resolve_iou (make_loan), or given up with resolve_iou (let_go: what was left counts as spending, or as giving). A split's amounts can't be changed here; delete the entry (its IOUs go with it) and add it again. Deleting is refused once an IOU has a payment or is settled or let go.
 - Bills are recurring: rent, utilities, subscriptions, and regular income such as salary. Paying one moves it to its next due date; skip_bill skips one due date without paying. A bill with payments_left counts down and finishes after the last payment; add_bill with payments_left 0 keeps one that is already fully paid as history. pay_bill with "entry" makes an entry already recorded the payment, and update_entry's "bill" links past payments without moving the schedule.
 - Credit cards and pay-later services (Atome, SPayLater) are "card" accounts. Read their negative balance as what's owed ("owed" in account views), and with a credit_limit, "left_to_spend". overview's money.free_to_use is what's in the accounts less what's owed on cards: the honest figure for "how much do I have". A purchase on a card is an expense from the card (its balance goes negative: what's owed); paying the card is a transfer from a bank or e-wallet to the card, never a second expense. A card payment bill (kind "transfer", with to_card) reminds before each installment, and pay_bill records the transfer.
 - Goals are savings goals. Adding to one tracks it; if they keep goal money in a savings account, add_to_goal's move_from/move_to also record the transfer there (the app does this by default), so the money stops looking spendable.

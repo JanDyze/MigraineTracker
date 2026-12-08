@@ -6,6 +6,7 @@ import {
   addDays, balances, cardStatus, debtLeft, debtPaid, daysBetween, dueLabel, endOfMonth, frequencyLabel, goalSaved, isDate, isFix, monthOf, monthPlan,
   moneyPicture, monthTotals, nextDue, round2, shiftMonth, tithe, withinDay,
 } from './money.ts'
+import { equalShares, iousOf, letGo, makeLoan, saveSplit } from './split.ts'
 
 export interface Db {
   /** Every row of the person's Manna (personal scale: the app loads it all too). */
@@ -212,8 +213,12 @@ export function loanView(x: Debt, d: Data, n: Names, today: string, withPayments
   const paid = debtPaid(x, d.transactions)
   const left = debtLeft(x, d.transactions)
   const back = x.direction === 'owed_to_me' ? 'debt_in' : 'debt_out'
+  const iou = x.kind === 'split'
+  const origin = iou && x.entry_id ? d.transactions.find((t) => t.id === x.entry_id) : undefined
   return {
     id: x.id,
+    kind: iou ? 'IOU from a split' : 'loan',
+    ...(origin && { entry: { id: origin.id, date: origin.occurred_on, title: origin.note || (origin.category_id ? n.category.get(origin.category_id) : null) || 'Split' } }),
     person: n.person.get(x.person_id) ?? null,
     direction: x.direction,
     direction_label: x.direction === 'owed_to_me' ? 'they owe me (I lent it)' : 'I owe them (I borrowed it)',
@@ -224,7 +229,7 @@ export function loanView(x: Debt, d: Data, n: Names, today: string, withPayments
     started_on: x.started_on,
     due_on: x.due_on,
     ...(x.due_on && !x.closed_at && { due: dueLabel(x.due_on, today) }),
-    status: x.closed_at ? (paid >= x.principal - 0.005 ? 'paid' : 'closed (forgiven or settled)') : 'open',
+    status: x.closed_at ? (paid >= x.principal - 0.005 ? 'paid' : 'closed (forgiven or settled)') : iou ? 'to_settle' : 'open',
     note: x.note,
     ...(withPayments && {
       payments: d.transactions
@@ -670,19 +675,19 @@ const listLoans: Tool = {
   name: 'list_loans',
   title: 'Loans and who owes whom',
   description:
-    'Money lent and borrowed: who, which way, the amount, what has been paid back, what is left and when it is due, with each payment. Open loans by default.',
+    'Money lent and borrowed: who, which way, the amount, what has been paid back, what is left and when it is due, with each payment. Also the short IOUs that come from shared expenses (kind "IOU from a split", with the expense it came from). Status "open" (the default) lists open loans only; "to_settle" lists open IOUs from splits; "closed" lists settled or let-go ones of both kinds; "all" lists everything. Use the id with record_loan_payment, or with resolve_iou for an IOU.',
   inputSchema: obj({
-    status: S('Which loans (default open).', { enum: ['open', 'closed', 'all'] }),
-    person: S('Only loans with this person.'),
+    status: S('Which ones (default open: loans only; to_settle: IOUs from splits).', { enum: ['open', 'to_settle', 'closed', 'all'] }),
+    person: S('Only loans or IOUs with this person.'),
   }),
   readOnly: true,
   async run(a, { db, today }) {
     const d = await db.load()
     const n = names(d)
-    const status = oneOf(a, 'status', ['open', 'closed', 'all'] as const, 'open')
+    const status = oneOf(a, 'status', ['open', 'to_settle', 'closed', 'all'] as const, 'open')
     const person = text(a, 'person')
     const rows = d.debts
-      .filter((x) => status === 'all' || (status === 'open' ? !x.closed_at : Boolean(x.closed_at)))
+      .filter((x) => status === 'all' || (status === 'closed' ? Boolean(x.closed_at) : !x.closed_at && (x.kind === 'split') === (status === 'to_settle')))
       .filter((x) => !person || lower(n.person.get(x.person_id) ?? '').includes(lower(person)))
       .sort((x, y) => (x.due_on ?? '9999').localeCompare(y.due_on ?? '9999') || y.started_on.localeCompare(x.started_on))
     const left = (dir: Debt['direction']) => round2(rows.filter((x) => x.direction === dir).reduce((s, x) => s + debtLeft(x, d.transactions), 0))
@@ -743,11 +748,109 @@ const listNotes: Tool = {
 
 // ---------------------------------------------------------------- write tools
 
+const SPLIT_ARG = {
+  type: 'object',
+  description:
+    'Splits an expense (kind expense only) with other people; "amount" is the whole total. Paid by me (paid_by "me", the default): name who it was split with, either as person and with_people (shared equally; any leftover centavos go to me) or as shares. The person\'s own share is recorded as spending, and each other person gets an IOU "to settle" for their share. Paid by someone else (paid_by is their name): "amount" is the total, my_share is what I owe them (default the whole total), the expense is recorded as history only (no balance changes) and one IOU I owe them is added; "account" is then optional. Not for use with items, fee, history_only, or with person and with_people when paid_by is someone else.',
+  properties: {
+    paid_by: S('"me" (default) or the name of the person who paid.', { maxLength: 60 }),
+    shares: {
+      type: 'array',
+      maxItems: 10,
+      description: 'Paid by me only: what each other person owes, like [{"person": "Mike", "amount": 500}]. With shares, leave out person and with_people. Together with my_share they must add up to the total.',
+      items: obj({ person: S('Their name or id.', { maxLength: 60 }), amount: N('Pesos they owe, more than zero.') }, ['person', 'amount']),
+    },
+    my_share: N('My own share in pesos. With shares: default is what is left of the total after the shares (0 is allowed when I paid). Paid by someone else: default is the whole total, and it must be more than 0.', { minimum: 0 }),
+  },
+  additionalProperties: false,
+}
+
+/** Reads one share's pesos without refusing zero (the rules refuse it with a clearer reason): NaN when it isn't an amount. */
+function shareAmount(v: unknown): number {
+  const n = typeof v === 'string' ? Number(v.replace(/[,\s₱]/g, '')) : v
+  return typeof n === 'number' && Number.isFinite(n) ? n : Number.NaN
+}
+
+/** add_entry with "split": the money rules in split.ts, with the arguments checked here. */
+async function addSplit(a: Args, d: Data, db: Db, today: string, total: number) {
+  const raw = a.split
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ToolError('"split" should be an object like {"paid_by": "me", "shares": [{"person": "Mike", "amount": 500}]}.')
+  const sp = raw as Args
+  if (oneOf(a, 'kind', ['expense', 'income', 'giving', 'transfer'] as const) !== 'expense') throw new ToolError('Only an expense can be split.')
+  for (const k of ['items', 'fee', 'history_only'] as const) if (a[k] != null && a[k] !== false) throw new ToolError(`"${k}" can't be used together with "split".`)
+  const paidByRef = text(sp, 'paid_by', { max: 60 })
+  const byMe = !paidByRef || lower(paidByRef) === 'me'
+  const personRef = text(a, 'person', { max: 60 })
+  const others = peopleArg(a) ?? []
+  const myShareGiven = sp.my_share != null && sp.my_share !== ''
+  let myShare = myShareGiven ? shareAmount(sp.my_share) : total
+  const accountRef = text(a, 'account')
+  if (!accountRef && byMe) throw new ToolError('"account" is required.')
+  const account = accountRef ? pickAccount(d, accountRef) : d.accounts.find((x) => !x.archived) ?? d.accounts[0]
+  if (!account) throw new ToolError('Add an account first.')
+  const occurred_on = day(a, 'date', today)!
+  const note = text(a, 'note', { max: 200 })
+  const details = text(a, 'details', { max: 2000 })
+  const picture = pictureArg(a, d)
+  const ref = text(a, 'category')
+  const cat = ref ? pickCategory(d, ref, 'expense') : d.categories.find((c) => c.kind === 'expense' && !c.archived && lower(c.name) === 'other') ?? null
+  const base: Partial<Tx> & { amount: number; account_id: string; occurred_on: string } = {
+    amount: total, occurred_on, account_id: account.id, note, ...(details && { details }), ...(picture && { picture }),
+    to_account_id: null, category_id: cat?.id ?? null, debt_id: null, recurring_id: null,
+  }
+  const made = new Map<string, string>()
+  const placeRef = text(a, 'place', { max: 80 })
+  const place = await partyFor(d, db, 'place', placeRef, made)
+  if (place) base.place_id = place.id
+  const addedNames = [place?.added && `place "${place.name}"`].filter(Boolean) as string[]
+  const resolvePerson = async (r: string) => {
+    const p = (await partyFor(d, db, 'person', r, made))!
+    if (p.added) addedNames.push(`person "${p.name}"`)
+    return { id: p.id, created: p.added }
+  }
+  let shares: { person: string; amount: number }[] = []
+  if (!byMe) {
+    if (personRef || others.length || sp.shares != null) throw new ToolError('When someone else paid, name them in paid_by only; leave out person, with_people and shares.')
+  } else if (sp.shares != null) {
+    if (!Array.isArray(sp.shares)) throw new ToolError('"shares" should be a list like [{"person": "Mike", "amount": 500}].')
+    if (personRef || others.length) throw new ToolError('With shares, name the people in shares and leave out person and with_people.')
+    shares = (sp.shares as unknown[]).map((s, i) => {
+      if (!s || typeof s !== 'object') throw new ToolError(`Share ${i + 1} should be {"person", "amount"}.`)
+      return { person: text(s as Args, 'person', { required: true, max: 60 })!, amount: shareAmount((s as Args).amount) }
+    })
+    const seen = new Set<string>()
+    for (const s of shares) {
+      if (seen.has(lower(s.person))) throw new ToolError(`${s.person} is listed twice. List each person once.`)
+      seen.add(lower(s.person))
+    }
+    if (!myShareGiven) {
+      const left = total - shares.reduce((sum, s) => sum + (Number.isFinite(s.amount) ? s.amount : 0), 0)
+      myShare = Number.isFinite(left) && left > 0 ? round2(left) : 0
+    }
+  } else {
+    const order = [personRef, ...others].filter((x): x is string => Boolean(x))
+    const refs = order.filter((x, i) => order.findIndex((y) => lower(y) === lower(x)) === i)
+    if (!refs.length) throw new ToolError('Name the people it was split with (person and with_people, or shares).')
+    const [mine, ...theirs] = equalShares(total, refs.length)
+    shares = refs.map((person, i) => ({ person, amount: theirs[i] }))
+    if (!myShareGiven) myShare = mine
+  }
+  const result = await saveSplit(db, d, base, { paidBy: byMe ? 'me' : paidByRef!, shares, myShare }, resolvePerson)
+  const n = names(d)
+  const balance = balances(d.accounts, d.transactions)
+  return {
+    ...(result.expense && { recorded: entryView(result.expense, n) }),
+    ious: result.debts.map((x) => loanView(x, d, n, today)),
+    ...(addedNames.length && { added: addedNames }),
+    ...(byMe ? { balance_after: { [account.name]: balance.get(account.id) } } : { history_only: 'counted in spending; balances unchanged', balance_now: { [account.name]: balance.get(account.id) } }),
+  }
+}
+
 const addEntry: Tool = {
   name: 'add_entry',
   title: 'Record an entry',
   description:
-    'Record money spent (expense), received (income), given to church or others (giving: tithes, offerings, missions, help), or moved between the person\'s own accounts (transfer). For loans use record_loan, for a bill use pay_bill. Account and category take a name or an id (see get_setup). Spending, income and giving can also name the place (store) and person (and anyone else it was with, in with_people), and break the total into items: these feed Activity → Insights. A fee charged with it (a Wise transfer fee, a service fee) goes in "fee" and is saved as its own expense from the same account. For past entries the balances already include, set history_only. Returns exactly what was saved.',
+    'To split an expense with others, give "split" (see its description): it records the person\'s own share as spending and an IOU for each person who owes them, or the whole expense and an IOU they owe when someone else paid. Record money spent (expense), received (income), given to church or others (giving: tithes, offerings, missions, help), or moved between the person\'s own accounts (transfer). For loans use record_loan, for a bill use pay_bill. Account and category take a name or an id (see get_setup). Spending, income and giving can also name the place (store) and person (and anyone else it was with, in with_people), and break the total into items: these feed Activity → Insights. A fee charged with it (a Wise transfer fee, a service fee) goes in "fee" and is saved as its own expense from the same account. For past entries the balances already include, set history_only. Returns exactly what was saved.',
   inputSchema: obj({
     kind: S('What happened.', { enum: ['expense', 'income', 'giving', 'transfer'] }),
     amount: N('Pesos, more than zero.'),
@@ -764,12 +867,14 @@ const addEntry: Tool = {
     fee: N('A fee charged with it, in pesos (e.g. the Wise or InstaPay fee on a transfer): saved as a separate expense from the same account on the same day.'),
     picture: PICTURE_ARG,
     history_only: HISTORY_ONLY,
-  }, ['kind', 'amount', 'account']),
+    split: SPLIT_ARG,
+  }, ['kind', 'amount']),
   readOnly: false,
   async run(a, { db, today }) {
     const d = await db.load()
     const kind = oneOf(a, 'kind', ['expense', 'income', 'giving', 'transfer'] as const)
     const amount = money(a, 'amount', { required: true })!
+    if (a.split != null) return addSplit(a, d, db, today, amount)
     const account = pickAccount(d, text(a, 'account', { required: true })!)
     const occurred_on = day(a, 'date', today)!
     const note = text(a, 'note', { max: 200 })
@@ -859,6 +964,7 @@ function entryPatch(a: Args, d: Data): { t: Tx; patch: Partial<Tx>; parties: Par
   const amount = money(a, 'amount')
   if (amount != null) {
     if (t.debt_id) throw new ToolError('This entry belongs to a loan; delete it with delete_entry and record the payment again with record_loan_payment (or change the loan with update_loan), so the loan\'s balance stays right.')
+    if (iousOf(t.id, d.debts).length) throw new ToolError("Change a split's shares in the app, or delete it and add it again (delete_entry, then add_entry with split).")
     patch.amount = amount
   }
   const date = day(a, 'date')
@@ -1217,6 +1323,41 @@ const recordLoanPayment: Tool = {
   },
 }
 
+const resolveIou: Tool = {
+  name: 'resolve_iou',
+  title: 'Settle up an IOU another way',
+  description:
+    'Deal with an IOU from a split (see list_loans status "to_settle") without paying it back: "make_loan" turns it into an ordinary loan (optionally with a due date), and "let_go" gives it up. Letting go of money owed to me closes the IOU and records what was left as spending in the same category (as: "expense", the default) or as giving (as: "giving", no category); it is history only, so balances don\'t change. Letting go of money I owe just closes it. To pay one back, use record_loan_payment.',
+  inputSchema: obj({
+    loan: S('The IOU\'s id (from list_loans).'),
+    action: S('What to do.', { enum: ['make_loan', 'let_go'] }),
+    due_on: DATE('make_loan only: when it should be paid back, if agreed.'),
+    as: S('let_go of money owed to me only: record what was left as spending (default) or as giving.', { enum: ['expense', 'giving'] }),
+  }, ['loan', 'action']),
+  readOnly: false,
+  async run(a, { db, today }) {
+    const d = await db.load()
+    const loan = pickById(d.debts, text(a, 'loan'), 'loan', (x) => x.title, 'list_loans')
+    const action = oneOf(a, 'action', ['make_loan', 'let_go'] as const)
+    if (loan.kind !== 'split') throw new ToolError(`"${loan.title}" is an ordinary loan, not an IOU from a split. Use record_loan_payment or update_loan.`)
+    if (loan.closed_at) throw new ToolError('This one is already settled or let go.')
+    if (action === 'make_loan') {
+      const due_on = day(a, 'due_on')
+      if (due_on && due_on < loan.started_on) throw new ToolError('"due_on" is before it started.')
+      const saved = await makeLoan(db, loan, due_on)
+      const after = { ...d, debts: d.debts.map((x) => (x.id === loan.id ? saved : x)) }
+      return { made_a_loan: loanView(saved, after, names(after), today, true) }
+    }
+    const as = oneOf(a, 'as', ['expense', 'giving'] as const, 'expense')
+    const { debt, entry } = await letGo(db, loan, as, today)
+    const all = { ...d, debts: d.debts.map((x) => (x.id === loan.id ? debt : x)), transactions: entry ? [...d.transactions, entry] : d.transactions }
+    return {
+      let_go: loanView(debt, all, names(all), today, true),
+      ...(entry ? { recorded: entryView(entry, names(all)) } : { recorded: 'nothing: there was nothing left to count' }),
+    }
+  },
+}
+
 const addToGoal: Tool = {
   name: 'add_to_goal',
   title: 'Add to a savings goal',
@@ -1319,5 +1460,5 @@ const updateNote: Tool = {
 
 export const TOOLS: Tool[] = [
   overview, getSetup, listEntries, spendingReport, listBills, listLoans, listGoals, listNotes,
-  addEntry, updateEntry, updateEntries, tagEntries, payBill, recordLoan, recordLoanPayment, addToGoal, addNote, updateNote,
+  addEntry, updateEntry, updateEntries, tagEntries, payBill, recordLoan, recordLoanPayment, resolveIou, addToGoal, addNote, updateNote,
 ]

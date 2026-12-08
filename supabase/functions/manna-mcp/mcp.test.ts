@@ -4,7 +4,7 @@ import { MANAGE_TOOLS } from './manage.ts'
 import { TOOLS } from './tools.ts'
 
 describe('the connector', () => {
-  it('reports 0.5.0', () => expect(SERVER.version).toBe('0.5.0'))
+  it('reports 0.6.0', () => expect(SERVER.version).toBe('0.6.0'))
   it('tells Claude about the new tools, and they exist', () => {
     const all = new Set([...TOOLS, ...MANAGE_TOOLS].map((t) => t.name))
     for (const name of ['update_entries', 'skip_bill']) {

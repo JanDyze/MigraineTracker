@@ -10,6 +10,7 @@ import {
   type Args, type Tool, DATE, N, S, ToolError, billView, day, entryView, goalView, loanView, lower, money, names,
   noteView, obj, oneOf, pickAccount, pickById, pickCategory, text,
 } from './tools.ts'
+import { deleteSplit, iousOf } from './split.ts'
 
 const B = (description: string) => ({ type: 'boolean', description })
 const ACCOUNT_KINDS = ['cash', 'bank', 'ewallet', 'card', 'savings'] as const
@@ -102,7 +103,7 @@ const deleteEntry: Tool = {
   name: 'delete_entry',
   title: 'Delete an entry',
   description:
-    'Permanently delete an entry (and its receipt photo), the way the app\'s Delete does. Balances, budgets and the tithe change at once. Deleting a loan payment reopens a loan that it had closed. Confirm with the person first.',
+    'Permanently delete an entry (and its receipt photo), the way the app\'s Delete does. Balances, budgets and the tithe change at once. Deleting a loan payment reopens a loan that it had closed. Deleting a split expense also deletes its IOUs and their money rows, and is refused once an IOU has a payment or is settled or let go. Confirm with the person first.',
   inputSchema: obj({ id: S('The entry\'s id (from list_entries).') }, ['id']),
   readOnly: false,
   destructive: true,
@@ -112,6 +113,18 @@ const deleteEntry: Tool = {
     if (!t) throw new ToolError('No entry with that id. Find it with list_entries.')
     const n = names(d)
     const deleted = entryView(t, n)
+    // a split expense goes with its IOUs and their money rows; refused once a repayment was recorded
+    const split = iousOf(t.id, d.debts).length ? await deleteSplit(db, structuredClone(d), t) : null
+    if (split) {
+      if (t.receipt_path) await db.removePhoto(t.receipt_path).catch(() => {})
+      const gone = new Set(split.txIds)
+      const bal = balances(d.accounts, d.transactions.filter((x) => !gone.has(x.id)))
+      return {
+        deleted,
+        ious_deleted: split.ious.length,
+        balance_now: { [n.account.get(t.account_id) ?? 'account']: bal.get(t.account_id) },
+      }
+    }
     await db.remove('transactions', t.id)
     if (t.receipt_path) await db.removePhoto(t.receipt_path).catch(() => {})
     let reopened: string | null = null
@@ -740,6 +753,10 @@ const updateLoan: Tool = {
     const d = await db.load()
     const loan = pickById(d.debts, text(a, 'loan'), 'loan', (x) => x.title, 'list_loans')
     const patch: Partial<Debt> = {}
+    if (loan.kind === 'split') {
+      if (has(a, 'principal') || text(a, 'person')) throw new ToolError("This is an IOU from a split. Change a split's shares in the app, or delete the split and add it again.")
+      if (bool(a, 'closed') === true) throw new ToolError('Use resolve_iou to let this IOU go or make it a loan, or record_loan_payment when it is paid back.')
+    }
     if (has(a, 'title')) patch.title = text(a, 'title', { required: true, max: 80 })!
     if (has(a, 'principal')) {
       patch.principal = money(a, 'principal', { required: true })!
@@ -772,6 +789,9 @@ const deleteLoan: Tool = {
   async run(a, { db }) {
     const d = await db.load()
     const loan = pickById(d.debts, text(a, 'loan'), 'loan', (x) => x.title, 'list_loans')
+    if (loan.kind === 'split' && loan.entry_id && d.transactions.some((t) => t.id === loan.entry_id)) {
+      throw new ToolError('This IOU belongs to a split expense. Delete the expense with delete_entry and its IOUs go with it.')
+    }
     const history = d.transactions.filter((t) => t.debt_id === loan.id)
     for (const t of history) {
       await db.remove('transactions', t.id)

@@ -29,6 +29,10 @@ export type TxItem = { name: string; amount: number | null; qty?: number | null;
 export type Debt = {
   id: string; person_id: string; direction: Direction; title: string; principal: number
   started_on: string; due_on: string | null; note: string | null; closed_at: string | null
+  /** 'split' = a short-lived IOU from a shared expense; missing or 'loan' = an ordinary loan */
+  kind?: 'loan' | 'split'
+  /** the expense an IOU came from; null for loans, and for an IOU whose share of the expense was 0 */
+  entry_id?: string | null
 }
 export type Goal = { id: string; name: string; target: number; target_on: string | null; icon: string; closed_at: string | null }
 export type GoalEntry = { id: string; goal_id: string; amount: number; occurred_on: string; note: string | null }
