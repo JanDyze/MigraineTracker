@@ -60,7 +60,7 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
       ...(kind !== 'note' && str(e.details, 2000) && { details: str(e.details, 2000) }),
       ...(typeof e.occurred_on === 'string' && DATE.test(e.occurred_on) && { occurred_on: e.occurred_on }),
       ...(typeof e.remind_on === 'string' && DATE.test(e.remind_on) && { remind_on: e.remind_on }),
-      ...(kind === 'bill_paid' && bills.has(e.bill_id as string) && { bill_id: e.bill_id as string }),
+      ...((kind === 'bill_paid' || kind === 'bill_skip') && bills.has(e.bill_id as string) && { bill_id: e.bill_id as string }),
       ...(kind === 'goal_add' && goals.has(e.goal_id as string) && { goal_id: e.goal_id as string }),
       ...(kind === 'goal_new' && typeof e.target_on === 'string' && DATE.test(e.target_on) && { target_on: e.target_on }),
       ...(kind === 'loan_paid' && loans.has(e.debt_id as string) && { debt_id: e.debt_id as string }),
@@ -90,16 +90,16 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
       }
       if (entry.to_account_id && entry.to_account_id === entry.account_id) delete entry.to_account_id
     }
-    if (kind !== 'note' && entry.amount == null) need('amount')
+    if (kind !== 'note' && kind !== 'bill_skip' && entry.amount == null) need('amount')
     if (kind === 'transfer') {
       if (!entry.account_id) need('account')
       if (!entry.to_account_id) need('to_account')
     }
-    if (kind === 'bill_paid' && !entry.bill_id) need('what')
+    if ((kind === 'bill_paid' || kind === 'bill_skip') && !entry.bill_id) need('what')
     if ((kind === 'lend' || kind === 'borrow') && !entry.person) need('what')
-    if (entry.status === 'needs' && !entry.missing && entry.amount == null && kind !== 'note') entry.missing = 'amount'
+    if (entry.status === 'needs' && !entry.missing && entry.amount == null && kind !== 'note' && kind !== 'bill_skip') entry.missing = 'amount'
     // a question with nothing named as missing: keep it a question, so the app doesn't save over it
-    if (entry.status === 'needs' && !entry.missing && entry.amount != null) entry.missing = 'what'
+    if (entry.status === 'needs' && !entry.missing && (entry.amount != null || kind === 'bill_skip')) entry.missing = 'what'
     out.push(entry)
   }
   return out

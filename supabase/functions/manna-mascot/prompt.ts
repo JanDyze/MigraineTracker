@@ -21,7 +21,7 @@ export type Context = {
   recent: { kind: string; amount: number; occurred_on: string; place: string | null; category_id: string | null }[]
 }
 
-export const KINDS = ['expense', 'income', 'giving', 'transfer', 'lend', 'borrow', 'note', 'bill_paid', 'goal_new', 'goal_add', 'bill_new', 'loan_paid', 'budget'] as const
+export const KINDS = ['expense', 'income', 'giving', 'transfer', 'lend', 'borrow', 'note', 'bill_paid', 'bill_skip', 'goal_new', 'goal_add', 'bill_new', 'loan_paid', 'budget'] as const
 export const FREQUENCIES = ['weekly', 'monthly', 'yearly'] as const
 export const MISSING = ['amount', 'what', 'account', 'to_account', 'grouping', 'duplicate', 'date'] as const
 
@@ -72,7 +72,7 @@ export const TOOL = {
               type: 'string',
               enum: [...KINDS],
               description:
-                'lend: they lent someone money. borrow: someone lent them money. loan_paid: money paid back on one of their open loans, either way. note: something to remember, no money moved. bill_paid: they paid one of their listed bills. bill_new: a new bill or regular income to be reminded of (amount, note = its name, frequency, next_due). goal_new: a new savings goal (amount = the target, note = its name, target_on). goal_add: money set aside for one of their goals (goal_id). budget: a monthly spending limit for an expense category (category_id, amount).',
+                'lend: they lent someone money. borrow: someone lent them money. loan_paid: money paid back on one of their open loans, either way. note: something to remember, no money moved. bill_paid: they paid one of their listed bills. bill_skip: they won\'t pay one of their listed bills this time (bill_id); no amount needed. bill_new: a new bill or regular income to be reminded of (amount, note = its name, frequency, next_due). goal_new: a new savings goal (amount = the target, note = its name, target_on). goal_add: money set aside for one of their goals (goal_id). budget: a monthly spending limit for an expense category (category_id, amount).',
             },
             amount: { type: 'number', description: 'Pesos, positive. Omit when unknown (then status is needs, missing amount).' },
             category_id: { type: 'string', description: 'expense, income or giving: a category id of that kind from the list.' },
@@ -90,7 +90,7 @@ export const TOOL = {
             details: { type: 'string', description: 'Only when they gave more context than the label (who it was split with, why, what to remember about it): that context, in their words, tidied. Usually leave it out.' },
             occurred_on: { type: 'string', description: 'YYYY-MM-DD. Today unless they said otherwise or the receipt shows a date (never a future date).' },
             remind_on: { type: 'string', description: 'Notes only: YYYY-MM-DD to bring it up again, if they said when.' },
-            bill_id: { type: 'string', description: 'bill_paid only: the id of the bill from the list.' },
+            bill_id: { type: 'string', description: 'bill_paid and bill_skip only: the id of the bill from the list.' },
             goal_id: { type: 'string', description: 'goal_add only: the id of the goal from the list.' },
             target_on: { type: 'string', description: 'goal_new only: YYYY-MM-DD they hope to reach it by, if they said.' },
             debt_id: { type: 'string', description: 'loan_paid only: the id of the loan from the list.' },
@@ -142,6 +142,7 @@ How to answer: always call "respond". Turn what they say or send into entries.
 - Tithes and offerings are "giving". Moving money between their own accounts is "transfer"; never assume either transfer account.
 - Paying one of their bills (below) is "bill_paid" with its bill_id; use the bill's amount if they gave none.
 - bill_paid: leave account_id out unless they named one (the bill knows its account).
+- Skipping one of their bills this time ("skip Netflix this month", "laktaw muna Meralco") is "bill_skip" with its bill_id, status ready. It saves no payment.
 - Something to remember, or someone asking them for money they haven't agreed to give, is a "note" (ready). Never move money for a note.
 - If an entry matches one in "Saved in the last 10 minutes" (same amount and day, and same place or category), make it status "needs" with missing "duplicate", ask whether to save it again, and give choices "Yes, save it" (confirm:yes) and "No, skip" (confirm:no).
 - Open drafts (below) are waiting for an answer. Open drafts have refs starting with d-. Reuse that exact ref only when completing that draft. For new entries use refs like n1, n2 (never starting with d-). When their message answers a draft, return that entry with the SAME ref, completed. Keep drafts they did not answer out of your entries. When completing an open draft, keep every field it already has (accounts, category, place, person, items, date) unless their answer changes it.
