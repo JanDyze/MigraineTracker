@@ -74,7 +74,8 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
       ...(e.account_assumed === true && { account_assumed: true }),
       ...(okCat(e.category_id) && { category_id: e.category_id as string }),
       ...(str(e.place, 80) && { place: str(e.place, 80) }),
-      ...(str(e.person, 60) && { person: str(e.person, 60) }),
+      // someone paid for them and no one else was named: the payer is the person
+      ...((str(e.person, 60) ?? split?.paid_by) && { person: str(e.person, 60) ?? split?.paid_by }),
       ...(Array.isArray(e.with_people) && {
         with_people: [...new Set((e.with_people as unknown[]).map((x) => str(x, 60)).filter((x): x is string => !!x && x !== str(e.person, 60)))].slice(0, 10),
       }),
