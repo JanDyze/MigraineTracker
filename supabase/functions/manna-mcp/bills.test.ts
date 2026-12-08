@@ -49,3 +49,31 @@ describe('linking entries to bills', () => {
     expect(data.transactions[0].recurring_id).toBeNull()
   })
 })
+
+describe('finished bills and skipping', () => {
+  it('add_bill with payments_left 0 saves a finished bill', async () => {
+    const { call, data } = fakeDb()
+    const r = await call('add_bill', { title: 'Burgman', amount: 9000, next_due: '2026-12-15', payments_left: 0, category: 'Transport' })
+    expect(data.recurring.at(-1)).toMatchObject({ title: 'Burgman', active: false, payments_left: 0 })
+    expect(r.added.status).toBe('fully paid')
+    expect(r.finished).toMatch(/never reminds/)
+  })
+  it('skip_bill moves to the next date without an entry or a count-down', async () => {
+    const d = baseData()
+    d.recurring[0].payments_left = 3
+    const { call, data } = fakeDb(d)
+    const r = await call('skip_bill', { bill: 'Meralco' })
+    expect(r.skipped).toBe('2026-12-06')
+    expect(r.bill.next_due).toBe('2027-01-06')
+    expect(data.recurring[0]).toMatchObject({ next_due: '2027-01-06', payments_left: 3 })
+    expect(data.transactions).toHaveLength(0)
+  })
+  it('skip_bill refuses a paused or finished bill', async () => {
+    const paused = baseData()
+    paused.recurring[0].active = false
+    await expect(fakeDb(paused).call('skip_bill', { bill: 'Meralco' })).rejects.toThrow(/paused/)
+    const done = baseData()
+    Object.assign(done.recurring[0], { active: false, payments_left: 0 })
+    await expect(fakeDb(done).call('skip_bill', { bill: 'Meralco' })).rejects.toThrow(/fully paid/)
+  })
+})

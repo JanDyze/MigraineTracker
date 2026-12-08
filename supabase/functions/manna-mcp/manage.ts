@@ -4,7 +4,7 @@
 // tools.ts; these build on the same helpers and the same Db, so every row stays pinned to the key's owner.
 import {
   type Account, type AccountKind, type BalanceCheck, type BillKind, type Category, type CategoryKind, type Data, type Debt, type Frequency,
-  type Goal, type Recurring, type Tx, balances, cardStatus, debtPaid, goalSaved, isDate, monthOf, round2, shiftMonth, withinDay,
+  type Goal, type Recurring, type Tx, balances, cardStatus, debtPaid, goalSaved, isDate, monthOf, nextDue, round2, shiftMonth, withinDay,
 } from './money.ts'
 import {
   type Args, type Tool, DATE, N, S, ToolError, billView, day, entryView, goalView, loanView, lower, money, names,
@@ -475,7 +475,7 @@ const BILL_FIELDS = {
 const addBill: Tool = {
   name: 'add_bill',
   title: 'Add a bill or regular income',
-  description: 'A recurring bill (rent, utilities, subscriptions, loans to a bank), regular income (salary), regular giving, or a card payment: kind "transfer" pays a credit card or pay-later account (Atome, SPayLater) from "account" to "to_card", so the purchases on the card aren\'t counted as spending twice. Give payments_left for something that ends. It shows in Plan → Bills and reminds before it\'s due; pay_bill records each payment.',
+  description: 'A recurring bill (rent, utilities, subscriptions, loans to a bank), regular income (salary), regular giving, or a card payment: kind "transfer" pays a credit card or pay-later account (Atome, SPayLater) from "account" to "to_card", so the purchases on the card aren\'t counted as spending twice. Give payments_left for something that ends; payments_left 0 adds one that is already fully paid, kept as history. It shows in Plan → Bills and reminds before it\'s due; pay_bill records each payment.',
   inputSchema: obj({ kind: S('Expense (a bill), income, giving, or transfer (a card payment) (default expense).', { enum: [...BILL_KINDS] }), ...BILL_FIELDS }, ['title', 'amount', 'next_due']),
   readOnly: false,
   async run(a, { db, today }) {
@@ -484,10 +484,14 @@ const addBill: Tool = {
     const row: Partial<Recurring> = { kind, frequency: 'monthly', every: 1, active: true, account_id: null, category_id: null, note: null }
     billFields(a, d, kind, row)
     checkCard(row)
-    if (row.payments_left === 0) throw new ToolError('"payments_left" is 0: nothing left to pay. Leave it out if the bill doesn\'t end.')
+    // already fully paid: kept as history, never reminds
+    if (row.payments_left === 0) row.active = false
     if (!row.category_id && kind !== 'transfer') row.category_id = d.categories.find((c) => c.kind === kind && !c.archived && lower(c.name) === (kind === 'expense' ? 'bills' : kind === 'income' ? 'salary' : 'tithe'))?.id ?? null
     const saved = await db.insert('recurring', row)
-    return { added: billView(saved, names(d), today) }
+    return {
+      added: billView(saved, names(d), today),
+      ...(saved.payments_left === 0 && { finished: 'saved as fully paid: it shows with their bills as finished and never reminds. Link its past payments with update_entries (bill).' }),
+    }
   },
 }
 
@@ -528,6 +532,21 @@ const deleteBill: Tool = {
     const bill = pickById(d.recurring, text(a, 'bill'), 'bill', (r) => r.title, 'list_bills')
     await db.remove('recurring', bill.id)
     return { deleted: bill.title, payments_kept: d.transactions.filter((t) => t.recurring_id === bill.id).length }
+  },
+}
+
+const skipBill: Tool = {
+  name: 'skip_bill',
+  title: 'Skip a bill this time',
+  description: 'Skip one due date of a bill, as the app\'s "Skip this one" does: no entry is saved and the bill moves to its next due date. payments_left doesn\'t count down, because nothing was paid. For a bill they won\'t pay any more, pause it instead (update_bill paused: true).',
+  inputSchema: obj({ bill: S('The bill\'s id (from list_bills) or its exact title.') }, ['bill']),
+  readOnly: false,
+  async run(a, { db, today }) {
+    const d = await db.load()
+    const bill = pickById(d.recurring, text(a, 'bill'), 'bill', (r) => r.title, 'list_bills')
+    if (!bill.active) throw new ToolError(bill.payments_left === 0 ? `"${bill.title}" is fully paid; there is nothing to skip.` : `"${bill.title}" is paused; there is nothing to skip.`)
+    const saved = await db.update('recurring', bill.id, { next_due: nextDue(bill) })
+    return { skipped: bill.next_due, bill: billView(saved, names(d), today) }
   },
 }
 
@@ -1089,7 +1108,7 @@ export const MANAGE_TOOLS: Tool[] = [
   getEntry, deleteEntry, removeReceipt, arrangeDay,
   listAccounts, addAccount, updateAccount, deleteAccount,
   listCategories, addCategory, updateCategory, deleteCategory, setBudget,
-  addBill, updateBill, deleteBill,
+  addBill, updateBill, deleteBill, skipBill,
   addPerson, updatePerson, deletePerson, updateLoan, deleteLoan,
   listPlaces, addPlace, updatePlace, deletePlace, listGallery,
   addGoal, updateGoal, deleteGoal, listGoalEntries, updateGoalEntry, deleteGoalEntry,
