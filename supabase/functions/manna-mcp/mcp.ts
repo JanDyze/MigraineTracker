@@ -6,20 +6,20 @@ import { type Ctx, TOOLS as EVERYDAY, ToolError } from './tools.ts'
 
 const TOOLS = [...EVERYDAY, ...MANAGE_TOOLS]
 
-export const SERVER = { name: 'manna', title: 'Manna', version: '0.3.0' }
+export const SERVER = { name: 'manna', title: 'Manna', version: '0.4.0' }
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
 
 export const INSTRUCTIONS = `These tools read and record one person's Manna: a money journal kept as a faithful steward (Philippine pesos).
 
 Vocabulary, because it is not always the obvious one:
 - An entry is any movement of money. Its kind is expense (spending), income, giving (tithes, offerings, missions, helping others; counted apart from spending), transfer (between their own accounts, which changes no totals), or loan money out/in.
-- Spending, income and giving can name a place (the store or establishment) and a person (who it was spent on, sent to, given to or received from), and break the total into items ("Graham nests x13"). Activity → Insights ranks places, people and items from these, so an entry with none of them doesn't show there. list_entries shows them; add_entry and update_entry set them; tag_entries sets a place or person on many entries at once.
+- Spending, income and giving can name a place (the store or establishment) and a person (who it was spent on, sent to, given to or received from), and break the total into items ("Graham nests x13"). Activity → Insights ranks places, people and items from these, so an entry with none of them doesn't show there. list_entries shows them (with compact: true, a short line each and up to 500, for long reviews); add_entry and update_entry set them; update_entries makes different changes to many entries in one call (up to 100); tag_entries sets the same place or person on many entries at once.
 - An entry can have its own picture (shown in the app's lists instead of the store's or the icon): an icon, a store logo, or one of their photos from list_gallery. Photos can't be uploaded through these tools; they add them in the app or by sending them to KATY.
 - Accounts are where money sits: cash wallet, GCash/Maya, banks, credit cards (a negative balance is card debt), savings.
 - Budgets are a standing monthly limit per spending category. "Per day left" is what can still be spent each remaining day this month.
 - The tithe is a share (tithe_percent) of the month's income, or a set amount each month (tithe_fixed_amount) when they chose one; either way it is compared with giving in a "Tithe" category.
 - Loans go either way: "owed_to_me" when they lent it, "i_owe" when they borrowed it. What's left is the amount less repayments.
-- Bills are recurring: rent, utilities, subscriptions, and regular income such as salary. Paying one moves it to its next due date. A bill with payments_left counts down and finishes after the last payment.
+- Bills are recurring: rent, utilities, subscriptions, and regular income such as salary. Paying one moves it to its next due date; skip_bill skips one due date without paying. A bill with payments_left counts down and finishes after the last payment; add_bill with payments_left 0 keeps one that is already fully paid as history. pay_bill with "entry" makes an entry already recorded the payment, and update_entry's "bill" links past payments without moving the schedule.
 - Credit cards and pay-later services (Atome, SPayLater) are "card" accounts. Read their negative balance as what's owed ("owed" in account views), and with a credit_limit, "left_to_spend". overview's money.free_to_use is what's in the accounts less what's owed on cards: the honest figure for "how much do I have". A purchase on a card is an expense from the card (its balance goes negative: what's owed); paying the card is a transfer from a bank or e-wallet to the card, never a second expense. A card payment bill (kind "transfer", with to_card) reminds before each installment, and pay_bill records the transfer.
 - Goals are savings goals. Adding to one tracks it; if they keep goal money in a savings account, add_to_goal's move_from/move_to also record the transfer there (the app does this by default), so the money stops looking spendable.
 - Notes are "KATY's notes": things to remember without moving money. KATY is the app's mascot and companion.
