@@ -6,7 +6,7 @@
 alter table manna.transactions add column with_people uuid[] not null default '{}';
 comment on column manna.transactions.with_people is
   'People besides person_id the money was spent with or for ("dinner with Mike and MJ": person_id Mike, with_people {MJ}).';
-create index transactions_with_people_idx on manna.transactions using gin (with_people) where with_people <> '{}';
+create index transactions_with_people_idx on manna.transactions using gin (with_people);
 
 comment on column manna.transactions.items is
   'Breakdown of the total: [{"name": text, "amount": number|null, "qty": integer|null, "category_id": uuid|null, "picture": text|null}]. '
@@ -68,12 +68,16 @@ begin
 end;
 $$;
 
--- Deleting a person takes them off every entry they were with (person_id already clears itself: on delete set null).
+-- Deleting a person takes them off every entry they were with. Where they were the first person, the next one moves up; an entry with no one else left has person_id cleared by the foreign key (on delete set null).
 create or replace function manna.forget_person() returns trigger
 language plpgsql security invoker set search_path = '' as $$
 begin
-  update manna.transactions set with_people = array_remove(with_people, old.id)
-  where user_id = old.user_id and old.id = any (with_people);
+  -- the person leaves every entry they were with; where they were the first person, the next one moves up
+  update manna.transactions t set
+    person_id = case when t.person_id = old.id then (array_remove(t.with_people, old.id))[1] else t.person_id end,
+    with_people = case when t.person_id = old.id then coalesce((array_remove(t.with_people, old.id))[2:], '{}') else array_remove(t.with_people, old.id) end
+  where t.user_id = old.user_id
+    and (t.with_people @> array[old.id] or (t.person_id = old.id and t.with_people <> '{}'));
   return old;
 end;
 $$;
