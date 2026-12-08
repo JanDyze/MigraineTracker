@@ -40,10 +40,16 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
       if (m[1] === 'debt_id') return loans.has(m[2])
       return acc.has(m[2])
     }
+    // an item can be named without a price (or with an unusable one): it stays, priced null
     const items = (Array.isArray(e.items) ? e.items : [])
       .slice(0, 40)
-      .map((i: Record<string, unknown>) => ({ name: str(i.name, 80), amount: money(i.amount), category_id: okCat(i.category_id) ? (i.category_id as string) : null }))
-      .filter((i): i is { name: string; amount: number; category_id: string | null } => !!i.name && i.amount != null)
+      .map((i: Record<string, unknown>) => ({
+        name: str(i.name, 80),
+        amount: money(i.amount),
+        ...(Number.isInteger(i.qty) && (i.qty as number) >= 1 && (i.qty as number) <= 999 && { qty: i.qty as number }),
+        category_id: okCat(i.category_id) ? (i.category_id as string) : null,
+      }))
+      .filter((i): i is { name: string; amount: number | null; qty?: number; category_id: string | null } => !!i.name)
     const entry: EntryOut = {
       ref: str(e.ref, 40) ?? crypto.randomUUID().slice(0, 8),
       status: e.status === 'ready' ? 'ready' : 'needs',
@@ -55,6 +61,9 @@ export function cleanEntries(raw: unknown, c: Context, photoCount: number): Entr
       ...(okCat(e.category_id) && { category_id: e.category_id as string }),
       ...(str(e.place, 80) && { place: str(e.place, 80) }),
       ...(str(e.person, 60) && { person: str(e.person, 60) }),
+      ...(Array.isArray(e.with_people) && {
+        with_people: [...new Set((e.with_people as unknown[]).map((x) => str(x, 60)).filter((x): x is string => !!x && x !== str(e.person, 60)))].slice(0, 10),
+      }),
       ...(items.length && { items }),
       ...(str(e.note, 500) && { note: str(e.note, 500) }),
       ...(kind !== 'note' && str(e.details, 2000) && { details: str(e.details, 2000) }),

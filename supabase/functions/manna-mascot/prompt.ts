@@ -36,7 +36,8 @@ export type EntryOut = {
   account_assumed?: boolean
   place?: string
   person?: string
-  items?: { name: string; amount: number; category_id: string | null }[]
+  with_people?: string[]
+  items?: { name: string; amount: number | null; qty?: number; category_id: string | null }[]
   note?: string
   details?: string
   occurred_on?: string
@@ -81,10 +82,11 @@ export const TOOL = {
             account_assumed: { type: 'boolean', description: 'true when account_id is the usual account, not one they named or the receipt showed.' },
             place: { type: 'string', description: 'The store or establishment (e.g. "Puregold", "Jollibee"), from their words or the receipt. Reuse a known place name when it is the same place.' },
             person: { type: 'string', description: 'Who the money went to, came from, or was spent on. Reuse a known name when it is the same person.' },
+            with_people: { type: 'array', items: { type: 'string' }, description: 'Other people it was spent with or for, besides person. "Dinner with Mike and MJ": person "Mike", with_people ["MJ"]. Reuse known names.' },
             items: {
               type: 'array',
-              description: 'Receipts: every line item with its price. Typed messages: only if they listed items. Items must not add up to more than amount.',
-              items: { type: 'object', properties: { name: { type: 'string' }, amount: { type: 'number' }, category_id: { type: ['string', 'null'], description: 'Only when the item belongs in a different category from the entry; else null.' } }, required: ['name', 'amount'] },
+              description: 'Receipts: every line item with its price. Typed messages: only if they listed items. Items must not add up to more than amount. An item they named without a price ("utensils and Coke") is an item without amount; never invent a price.',
+              items: { type: 'object', properties: { name: { type: 'string' }, amount: { type: 'number' }, qty: { type: 'integer' }, category_id: { type: ['string', 'null'], description: 'Only when the item belongs in a different category from the entry; else null.' } }, required: ['name'] },
             },
             note: { type: 'string', description: 'Short label, like "Lunch" or "Groceries". For a note: the full thing to remember, tidied.' },
             details: { type: 'string', description: 'Only when they gave more context than the label (who it was split with, why, what to remember about it): that context, in their words, tidied. Usually leave it out.' },
@@ -139,6 +141,7 @@ How to answer: always call "respond". Turn what they say or send into entries.
 - If they name an account that isn't in the list, leave account_id out, say you don't see that account, and ask which one they meant (needs, missing account, with account choices).
 - Never ask for the date (today unless said or printed), the place, the person or items: fill them when known, leave them out otherwise.
 - Never invent amounts.
+- Several people on one entry: the first is person, the rest go in with_people.
 - Tithes and offerings are "giving". Moving money between their own accounts is "transfer"; never assume either transfer account.
 - Paying one of their bills (below) is "bill_paid" with its bill_id; use the bill's amount if they gave none.
 - bill_paid: leave account_id out unless they named one (the bill knows its account).
