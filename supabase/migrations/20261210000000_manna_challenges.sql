@@ -28,3 +28,8 @@ grant select, insert, update, delete on manna.challenges to authenticated;
 grant all on manna.challenges to service_role;
 
 comment on table manna.challenges is 'Weekly challenges the person took. params: {category_id?, place_id?, goal_id?, debt_id?, days?}; reward: the camp item number a win earned (13+ = palms).';
+
+-- KATY's look: a cape colour and up to three accessories, unlocked by wins (the app ignores locked or unknown keys).
+-- ensure_defaults() inserts only user_id, so a new settings row starts with '{}' (her own look).
+alter table manna.settings add column katy_look jsonb not null default '{}' check (jsonb_typeof(katy_look) = 'object');
+comment on column manna.settings.katy_look is 'KATY''s look: {cape?, head?, face?, neck?}; missing keys = her own look.';
