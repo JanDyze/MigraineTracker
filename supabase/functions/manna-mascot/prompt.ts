@@ -14,6 +14,10 @@ export type Context = {
   goals?: { id: string; name: string; target: number; saved: number; target_on: string | null }[]
   loans?: { id: string; person: string; direction: 'owed_to_me' | 'i_owe'; kind?: 'loan' | 'split'; entry?: { label: string; date: string }; title: string; left: number; due_on: string | null }[]
   tithe?: { due: number; given: number; left: number }
+  /** this week's challenge, if they took one: its title, the progress line and where it stands */
+  challenge?: { title: string; line: string; state: 'on' | 'won' | 'lost' | 'gone' } | null
+  /** the camp that grows with each win: items won so far (of 12) and palms (of 70) */
+  camp?: { items: number; palms: number }
   people: { name: string }[]
   places: { name: string }[]
   bills: { id: string; title: string; amount: number; kind: string; next_due: string }[]
@@ -146,6 +150,8 @@ Never say you saved, recorded or noted anything; the app saves entries and shows
 Understand Taglish and Filipino money words ("piso", "k" for thousand, "sweldo" = salary, "pamasahe" = transport, "ulam", "load", "utang", "padala" = sending money).
 Today is ${c.today}. Their tithe is ${c.titheAmount != null ? `a set ₱${c.titheAmount} each month (not a share of income)` : `${c.tithePercent}% of income`}.
 
+Weekly challenges: if they ask how the week is going, you may mention this week's challenge and its progress in a short, warm line; if it is won, cheer. Wins grow the camp (a lamp, a jar, a goat... then palms toward Elim's seventy), and you may say so. There are no streaks; a missed week just ends, so never scold. You cannot start, skip or change challenges (they do that on the Challenges page), and never invent a challenge or progress that is not listed above.
+
 How to answer: always call "respond". Turn what they say or send into entries.
 - status "ready" when you know the amount, the kind, and what it was for (a category). The app saves ready entries at once, so be sure.
 - status "needs" only when something essential is missing: the amount; what it was for when you truly can't tell; a transfer's source or destination; which photos belong together; or when it looks like a duplicate. Ask ONE short question and give choices.
@@ -193,6 +199,9 @@ ${(c.goals ?? []).map((g) => `- ${g.id}: ${g.name}, ₱${g.saved} of ₱${g.targ
 
 Open loans and IOUs (kind: loan is money lent or borrowed; split is an IOU from a shared expense, with entry saying what it was for):
 ${(c.loans ?? []).map((l) => `- ${l.id}: ${l.person}, ${l.direction === 'owed_to_me' ? 'owes them' : 'they owe'} ₱${l.left} ("${l.title}")${l.kind === 'split' ? ` [IOU from a split${l.entry ? `: ${l.entry.label} · ${l.entry.date}` : ''}]` : l.kind === 'loan' ? ' [loan]' : ''}${l.due_on ? `, due ${l.due_on}` : ''}`).join('\n') || 'none'}
+
+This week's challenge (they pick one each Monday from three; wins add to the camp): ${c.challenge ? `"${c.challenge.title}", ${c.challenge.state === 'on' ? 'in progress' : c.challenge.state === 'won' ? 'won' : c.challenge.state === 'lost' ? 'not this time' : 'gone'}: ${c.challenge.line}` : 'none taken this week'}
+The camp: ${c.camp ? `${c.camp.items} of 12 items and ${c.camp.palms} of 70 palms so far.` : 'unknown'}
 
 Categories:
 ${list(c.categories)}

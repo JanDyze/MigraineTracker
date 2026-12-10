@@ -113,6 +113,10 @@ Deno.serve(async (req) => {
     goals: capList(c.goals, CAPS.goals),
     loans: capList(c.loans, CAPS.loans),
     tithe: figures(c.tithe, ['due', 'given', 'left'] as const),
+    challenge: c.challenge && typeof c.challenge === 'object'
+      ? { title: String(c.challenge.title ?? '').slice(0, 120), line: String(c.challenge.line ?? '').slice(0, 160), state: (['on', 'won', 'lost', 'gone'] as const).find((s) => s === c.challenge?.state) ?? 'on' }
+      : null,
+    camp: c.camp ? figures(c.camp, ['items', 'palms'] as const) : undefined,
   }
   const drafts = capDrafts(body.drafts)
   const prompt = system(ctx, drafts)
