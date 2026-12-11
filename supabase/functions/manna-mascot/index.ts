@@ -117,6 +117,14 @@ Deno.serve(async (req) => {
       ? { title: String(c.challenge.title ?? '').slice(0, 120), line: String(c.challenge.line ?? '').slice(0, 160), state: (['on', 'won', 'lost', 'gone'] as const).find((s) => s === c.challenge?.state) ?? 'on' }
       : null,
     camp: c.camp ? figures(c.camp, ['items', 'palms'] as const) : undefined,
+    badges: c.badges && typeof c.badges === 'object'
+      ? {
+          ...figures(c.badges, ['earned', 'of'] as const)!,
+          newest: c.badges.newest && typeof c.badges.newest === 'object'
+            ? { name: String(c.badges.newest.name ?? '').slice(0, 40), on: String(c.badges.newest.on ?? '').slice(0, 10) }
+            : null,
+        }
+      : undefined,
   }
   const drafts = capDrafts(body.drafts)
   const prompt = system(ctx, drafts)

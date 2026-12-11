@@ -18,6 +18,8 @@ export type Context = {
   challenge?: { title: string; line: string; state: 'on' | 'won' | 'lost' | 'gone' } | null
   /** the camp that grows with each win: items won so far (of 12) and palms (of 70) */
   camp?: { items: number; palms: number }
+  /** the badges on their shelf (Challenges page): how many of how many, and the newest one */
+  badges?: { earned: number; of: number; newest: { name: string; on: string } | null }
   people: { name: string }[]
   places: { name: string }[]
   bills: { id: string; title: string; amount: number; kind: string; next_due: string }[]
@@ -202,6 +204,7 @@ ${(c.loans ?? []).map((l) => `- ${l.id}: ${l.person}, ${l.direction === 'owed_to
 
 This week's challenge (they pick one each Monday from three; wins add to the camp): ${c.challenge ? `"${c.challenge.title}", ${c.challenge.state === 'on' ? 'in progress' : c.challenge.state === 'won' ? 'won' : c.challenge.state === 'lost' ? 'not this time' : 'gone'}: ${c.challenge.line}` : 'none taken this week'}
 The camp: ${c.camp ? `${c.camp.items} of 12 items and ${c.camp.palms} of 70 palms so far.` : 'unknown'}
+Badges on their shelf (on the Challenges page, earned from their entries; you may mention how many and cheer the newest, but never invent one): ${c.badges ? `${c.badges.earned} of ${c.badges.of}${c.badges.newest ? `, the newest "${c.badges.newest.name}" on ${c.badges.newest.on}` : ''}.` : 'unknown'}
 
 Categories:
 ${list(c.categories)}
